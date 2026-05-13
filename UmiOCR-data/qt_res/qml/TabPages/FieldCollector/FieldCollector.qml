@@ -20,6 +20,8 @@ TabPage {
     property string latestSavedPathsText: ""
     property var latestFields: []
     property var latestModels: []
+    property string latestChannel: ""
+    property string latestModel: ""
     property string currentModel: ""
     property string currentOutputDir: ""
 
@@ -61,6 +63,8 @@ TabPage {
         latestRawContent = ""
         latestSavedPathsText = ""
         latestFields = []
+        latestChannel = ""
+        latestModel = ""
         statusText = qsTr("正在读取截图OCR最近结果...")
         const res = callPy("collectLatestScreenshotOcr", configsComp.getValueDict())
         if(!res.startsWith("[Success]")) {
@@ -99,6 +103,8 @@ TabPage {
         latestRawContent = ""
         latestSavedPathsText = ""
         latestFields = []
+        latestChannel = ""
+        latestModel = ""
         const res = callPy("collectImgID", clipID, configsComp.getValueDict())
         if(!res.startsWith("[Success]")) {
             collecting = false
@@ -127,6 +133,8 @@ TabPage {
             latestRawContent = ""
             latestSavedPathsText = ""
             latestFields = []
+            latestChannel = ""
+            latestModel = ""
             statusText = qsTr("正在采集剪贴板文本...")
             const collectRes = callPy("collectText", res.text, configsComp.getValueDict())
             if(!collectRes.startsWith("[Success]")) {
@@ -154,6 +162,8 @@ TabPage {
         latestRawContent = ""
         latestSavedPathsText = ""
         latestFields = []
+        latestChannel = ""
+        latestModel = ""
         const res = callPy("collectPaths", paths, configsComp.getValueDict())
         if(!res.startsWith("[Success]")) {
             collecting = false
@@ -246,6 +256,8 @@ TabPage {
             latestOcrText = payload.ocr ? payload.ocr.text || "" : ""
         }
         latestFields = payload.fields || []
+        latestChannel = payload.channel || ""
+        latestModel = payload.model || ""
         latestRawContent = payload.rawContent || ""
         currentOutputDir = payload.outputDir || currentOutputDir
         const pathTexts = []
@@ -450,6 +462,12 @@ TabPage {
                                 Text_ {
                                     text: statusText
                                     color: theme.subTextColor
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Text_ {
+                                    visible: latestChannel !== ""
+                                    text: qsTr("采集方式：%1　模型/规则：%2").arg(latestChannel).arg(latestModel || qsTr("未记录"))
+                                    color: theme.specialTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }
                                 Text_ {
@@ -740,32 +758,30 @@ TabPage {
                                         width: fieldColumn.width
                                         color: theme.coverColor1
                                         radius: size_.btnRadius
-                                        height: Math.max(nameText.implicitHeight, valueText.implicitHeight) + size_.smallSpacing * 2
+                                        height: nameText.implicitHeight + valueText.implicitHeight + size_.smallSpacing * 3
 
                                         Text_ {
                                             id: nameText
                                             anchors.left: parent.left
                                             anchors.top: parent.top
-                                            anchors.bottom: parent.bottom
                                             anchors.leftMargin: size_.smallSpacing
-                                            width: parent.width * 0.28
+                                            anchors.topMargin: size_.smallSpacing
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: size_.smallSpacing
                                             text: latestFields[index].name
                                             color: theme.specialTextColor
                                             wrapMode: Text.WrapAnywhere
-                                            verticalAlignment: Text.AlignVCenter
                                         }
                                         Text_ {
                                             id: valueText
-                                            anchors.left: nameText.right
+                                            anchors.left: parent.left
                                             anchors.right: parent.right
-                                            anchors.top: parent.top
-                                            anchors.bottom: parent.bottom
+                                            anchors.top: nameText.bottom
                                             anchors.leftMargin: size_.smallSpacing
                                             anchors.rightMargin: size_.smallSpacing
                                             text: latestFields[index].value || ""
                                             color: theme.textColor
                                             wrapMode: Text.WrapAnywhere
-                                            verticalAlignment: Text.AlignVCenter
                                         }
                                     }
                                 }
@@ -799,7 +815,7 @@ TabPage {
                         }
 
                         Text_ {
-                            text: qsTr("模型原始返回")
+                            text: qsTr("规则/AI详情")
                             color: theme.textColor
                         }
                         Rectangle {

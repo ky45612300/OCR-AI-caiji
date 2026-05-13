@@ -12,6 +12,7 @@ from ..utils.llm_field_collector import (
     parse_fields_text,
     prepare_output_dir,
     resolve_output_dir,
+    save_detail_record,
     save_error_record,
     save_record,
     save_sample_record,
@@ -256,6 +257,21 @@ class FieldCollector(Page):
                     ocr_text,
                     collect_res["fields"],
                     include_ocr_text,
+                    collect_res.get("channel", ""),
+                )
+                saved_paths["details"] = save_detail_record(
+                    resolved_output_dir,
+                    {
+                        "channel": collect_res.get("channel", ""),
+                        "model": collect_res["model"],
+                        "source": payload["source"],
+                        "ocr_text": ocr_text,
+                        "fields": collect_res["fields"],
+                        "row": collect_res["row"],
+                        "raw_content": collect_res["raw_content"],
+                        "raw_response": collect_res.get("raw_response", {}),
+                        "match_count": collect_res.get("match_count", None),
+                    },
                 )
                 saved_paths["last_run"] = write_last_run(
                     resolved_output_dir,
@@ -265,6 +281,8 @@ class FieldCollector(Page):
                         "index": index,
                         "total": total,
                         "success_count": success_count + 1,
+                        "channel": collect_res.get("channel", ""),
+                        "model": collect_res["model"],
                         "source": payload["source"],
                         "fields": collect_res["fields"],
                         "paths": saved_paths,
@@ -272,6 +290,8 @@ class FieldCollector(Page):
                 )
                 payload["ok"] = True
                 payload["timestamp"] = timestamp
+                payload["channel"] = collect_res.get("channel", "")
+                payload["model"] = collect_res["model"]
                 payload["fields"] = collect_res["fields"]
                 payload["row"] = collect_res["row"]
                 payload["rawContent"] = collect_res["raw_content"]
@@ -351,6 +371,8 @@ class FieldCollector(Page):
                 include_ocr_text,
             )
             payload["ok"] = True
+            payload["channel"] = "测试"
+            payload["model"] = "测试写入"
             sample_values = {
                 "公司名称": "示例科技有限公司",
                 "姓名/法人": "张三",

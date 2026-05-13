@@ -11,6 +11,7 @@ from urllib import error, parse, request
 _WRITE_LOCK = threading.Lock()
 RECORDS_TXT_NAME = "records.txt"
 RECORDS_CSV_NAME = "records.csv"
+DETAILS_JSONL_NAME = "details.jsonl"
 ERRORS_TXT_NAME = "errors.txt"
 LAST_RUN_NAME = "last_run.json"
 MAX_MODEL_LIST_SIZE = 80
@@ -359,6 +360,7 @@ def collect_fields(
             }
         )
     return {
+        "channel": "AI",
         "model": model,
         "fields": field_items,
         "row": row,
@@ -536,6 +538,7 @@ def collect_fields_by_rules(fields_text: str, ocr_text: str) -> Dict:
         )
     raw_content = json.dumps(row, ensure_ascii=False)
     return {
+        "channel": "规则",
         "model": "规则提取",
         "fields": field_items,
         "row": row,
@@ -632,11 +635,39 @@ def _ensure_csv_header(path: str, headers: List[str]) -> str:
 
 
 def _build_record_headers(field_names: List[str], include_ocr_text: bool) -> List[str]:
-    headers = ["timestamp", "model", "source"]
-    if include_ocr_text:
-        headers.append("ocr_text")
+    headers = ["采集时间", "采集方式"]
     headers.extend(field_names)
+    headers.extend(["模型", "来源"])
     return headers
+
+
+def _record_channel(model: str, channel: str = "") -> str:
+    if channel:
+        return channel
+    if model == "规则提取":
+        return "规则"
+    if model == "测试写入":
+        return "测试"
+    return "AI"
+
+
+def _flatten_cell(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def _excel_phone_text(value: str) -> str:
+    value = _flatten_cell(value)
+    if not value:
+        return ""
+    if PHONE_RE.fullmatch(value):
+        return f'="{value}"'
+    return value
+
+
+def _format_field_cell(field_name: str, value: str) -> str:
+    if _field_kind(field_name) == "phone":
+        return _excel_phone_text(value)
+    return _flatten_cell(value)
 
 
 def prepare_output_dir(
@@ -651,6 +682,7 @@ def prepare_output_dir(
     paths = {
         "dir": output_dir,
         "last_run": os.path.join(output_dir, LAST_RUN_NAME),
+        "details": os.path.join(output_dir, DETAILS_JSONL_NAME),
     }
 
     with _WRITE_LOCK:
@@ -694,6 +726,7 @@ def save_record(
     ocr_text: str,
     fields: List[Dict[str, str]],
     include_ocr_text: bool = True,
+    channel: str = "",
 ) -> Dict[str, str]:
     save_mode = (save_mode or "both").strip().lower()
     if save_mode not in ("txt", "csv", "both"):
@@ -703,12 +736,14 @@ def save_record(
     field_names = [item["name"] for item in fields]
     txt_path, csv_path = _get_output_paths(output_dir, file_prefix, field_names, timestamp)
     dt = datetime.fromtimestamp(timestamp)
+    channel = _record_channel(model, channel)
     paths = {}
 
     with _WRITE_LOCK:
         if save_mode in ("txt", "both"):
             lines = [
                 f"[{dt.strftime('%Y-%m-%d %H:%M:%S')}]",
+                f"channel: {channel}",
                 f"model: {model}",
                 f"source: {source_label}",
             ]
@@ -726,14 +761,13 @@ def save_record(
             headers = _build_record_headers(field_names, include_ocr_text)
 
             row = {
-                "timestamp": dt.strftime("%Y-%m-%d %H:%M:%S"),
-                "model": model,
-                "source": source_label,
+                "采集时间": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "采集方式": channel,
+                "模型": model,
+                "来源": _flatten_cell(source_label),
             }
-            if include_ocr_text:
-                row["ocr_text"] = ocr_text or ""
             for item in fields:
-                row[item["name"]] = item["value"]
+                row[item["name"]] = _format_field_cell(item["name"], item["value"])
 
             archive_path = _ensure_csv_header(csv_path, headers)
             if archive_path:
@@ -744,6 +778,18 @@ def save_record(
             paths["csv"] = csv_path
 
     return paths
+
+
+def save_detail_record(output_dir: str, payload: Dict) -> str:
+    output_dir = resolve_output_dir(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(output_dir, DETAILS_JSONL_NAME)
+    body = dict(payload or {})
+    body.setdefault("created_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    with _WRITE_LOCK:
+        with open(path, "a", encoding="utf-8") as file:
+            file.write(json.dumps(body, ensure_ascii=False) + "\n")
+    return path
 
 
 def save_error_record(
@@ -808,6 +854,17 @@ def save_sample_record(
         ocr_text,
         fields,
         include_ocr_text,
+        "测试",
+    )
+    paths["details"] = save_detail_record(
+        output_dir,
+        {
+            "channel": "测试",
+            "model": "测试写入",
+            "source": "sample",
+            "ocr_text": ocr_text,
+            "fields": fields,
+        },
     )
     paths["last_run"] = write_last_run(
         output_dir,

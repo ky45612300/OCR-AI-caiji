@@ -1,3 +1,4 @@
+import csv
 import json
 import sys
 import tempfile
@@ -170,8 +171,12 @@ class LlmFieldCollectorTests(unittest.TestCase):
             self.assertEqual(csv_path.name, "records.csv")
             self.assertTrue(txt_path.exists())
             self.assertTrue(csv_path.exists())
+            csv_text = csv_path.read_text(encoding="utf-8-sig")
             self.assertIn("姓名: 张三", txt_path.read_text(encoding="utf-8"))
-            self.assertIn("姓名", csv_path.read_text(encoding="utf-8-sig"))
+            self.assertIn("采集方式", csv_text)
+            self.assertIn("AI", csv_text)
+            self.assertIn("姓名", csv_text)
+            self.assertNotIn("ocr_text", csv_text)
 
     def test_resolve_output_dir_accepts_file_url(self):
         path = resolve_output_dir("file:///F:/CodexTemp/field-output")
@@ -204,7 +209,10 @@ class LlmFieldCollectorTests(unittest.TestCase):
             self.assertTrue(Path(paths["txt"]).exists())
             self.assertTrue(Path(paths["last_run"]).exists())
             self.assertEqual(Path(paths["csv"]).name, "records.csv")
-            self.assertIn("公司名称", Path(paths["csv"]).read_text(encoding="utf-8-sig"))
+            csv_text = Path(paths["csv"]).read_text(encoding="utf-8-sig")
+            self.assertIn("采集方式", csv_text)
+            self.assertIn("公司名称", csv_text)
+            self.assertNotIn("ocr_text", csv_text)
 
     def test_write_last_run(self):
         with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
@@ -224,7 +232,12 @@ class LlmFieldCollectorTests(unittest.TestCase):
             )
             self.assertTrue(Path(paths["csv"]).exists())
             self.assertTrue(Path(paths["last_run"]).exists())
-            self.assertIn("示例科技有限公司", Path(paths["csv"]).read_text(encoding="utf-8-sig"))
+            self.assertTrue(Path(paths["details"]).exists())
+            csv_text = Path(paths["csv"]).read_text(encoding="utf-8-sig")
+            self.assertIn("示例科技有限公司", csv_text)
+            self.assertIn("测试", csv_text)
+            rows = list(csv.DictReader(csv_text.splitlines()))
+            self.assertEqual(rows[0]["电话"], '="13800138000"')
 
     def test_ocr_text_cache(self):
         set_latest_ocr_text("公司名称：缓存测试有限公司", "screenshot-ocr", {"code": 100})

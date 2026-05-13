@@ -98,9 +98,18 @@ F:\Release\Umi-OCR-field-output
 ```text
 records.csv     成功采集的表格结果，固定追加写入
 records.txt     成功采集的人类可读文本结果
+details.jsonl   每条记录的 OCR 原文、规则/AI 原始返回、调试细节
 errors.txt      OCR 或大模型失败时的错误记录
 last_run.json   最近一次准备、成功或失败的状态说明
 ```
+
+`records.csv` 会保持工整表格，不再写入整段 OCR 原文。默认列为：
+
+```text
+采集时间,采集方式,公司名称,姓名/法人,电话,邮箱,地址,模型,来源
+```
+
+其中“采集方式”会明确标记 `规则`、`AI` 或 `测试`，便于后续排查是哪条链路产生了结果。电话字段会按 Excel 文本格式写入，避免被自动显示成科学计数法。
 
 如果字段结构发生变化，旧的 `records.csv` 会自动归档为 `records_YYYYMMDD_HHMMSS.csv`，新的 `records.csv` 会重新写入表头，避免列错位。
 
