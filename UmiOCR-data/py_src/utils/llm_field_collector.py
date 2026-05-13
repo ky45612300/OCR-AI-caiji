@@ -1,0 +1,382 @@
+import csv
+import hashlib
+import json
+import os
+import threading
+from datetime import datetime
+from typing import Dict, List, Tuple
+from urllib import error, request
+
+
+_WRITE_LOCK = threading.Lock()
+
+
+def normalize_base_url(base_url: str) -> str:
+    base_url = (base_url or "").strip()
+    if not base_url:
+        raise ValueError("请先填写大模型接口地址。")
+    if "://" not in base_url:
+        base_url = f"https://{base_url}"
+    return base_url.rstrip("/")
+
+
+def parse_fields_text(fields_text: str) -> List[Dict[str, str]]:
+    fields = []
+    used_names = set()
+    for raw_line in (fields_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        name = line
+        description = ""
+        for sep in ("|", "=", "：", ":"):
+            if sep in line:
+                left, right = line.split(sep, 1)
+                if left.strip():
+                    name = left.strip()
+                    description = right.strip()
+                    break
+        if not name or name in used_names:
+            continue
+        used_names.add(name)
+        fields.append({"name": name, "description": description})
+    if not fields:
+        raise ValueError("请至少填写一个采集字段。")
+    return fields
+
+
+def _build_headers(api_key: str) -> Dict[str, str]:
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "Umi-OCR Field Collector",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def _request_json(
+    base_url: str,
+    path: str,
+    api_key: str = "",
+    body: Dict = None,
+    timeout_sec: float = 30,
+) -> Dict:
+    url = normalize_base_url(base_url) + path
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = request.Request(url, data=data, headers=_build_headers(api_key))
+    if body is None:
+        req.method = "GET"
+    else:
+        req.method = "POST"
+    try:
+        with request.urlopen(req, timeout=timeout_sec) as resp:
+            text = resp.read().decode("utf-8")
+    except error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+    except error.URLError as exc:
+        raise RuntimeError(f"网络连接失败：{exc}") from exc
+    try:
+        return json.loads(text) if text else {}
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"接口返回的不是合法 JSON：{text[:300]}") from exc
+
+
+def list_models(base_url: str, api_key: str = "", timeout_sec: float = 30) -> Dict:
+    payload = _request_json(base_url, "/models", api_key, None, timeout_sec)
+    models = []
+    for item in payload.get("data", []):
+        model_id = item.get("id")
+        if model_id:
+            models.append(model_id)
+    models = sorted(set(models))
+    return {"models": models, "raw": payload}
+
+
+def _get_message_content(payload: Dict) -> str:
+    choices = payload.get("choices") or []
+    if not choices:
+        return ""
+    message = choices[0].get("message") or {}
+    content = message.get("content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                texts.append(item.get("text", ""))
+        return "\n".join(texts).strip()
+    return str(content)
+
+
+def _chat_completion(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    timeout_sec: float = 30,
+    temperature: float = 0,
+) -> Dict:
+    if not (model or "").strip():
+        raise ValueError("请先填写模型名。")
+    body = {
+        "model": model.strip(),
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": 1024,
+    }
+    return _request_json(base_url, "/chat/completions", api_key, body, timeout_sec)
+
+
+def test_connection(
+    base_url: str,
+    api_key: str = "",
+    timeout_sec: float = 30,
+    model: str = "",
+) -> Dict:
+    model_info = list_models(base_url, api_key, timeout_sec)
+    selected_model = (model or "").strip()
+    if not selected_model and model_info["models"]:
+        selected_model = model_info["models"][0]
+    if not selected_model:
+        return {
+            "ok": True,
+            "models": model_info["models"],
+            "model": "",
+            "message": "模型列表拉取成功，但没有可用于测试的模型。",
+        }
+    completion = _chat_completion(
+        base_url,
+        api_key,
+        selected_model,
+        [{"role": "user", "content": "Reply with OK."}],
+        timeout_sec,
+        0,
+    )
+    content = _get_message_content(completion).strip()
+    return {
+        "ok": True,
+        "models": model_info["models"],
+        "model": selected_model,
+        "message": content or "连接成功。",
+    }
+
+
+def _find_json_object_text(text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("模型没有返回可解析内容。")
+    fence_start = text.find("```")
+    if fence_start >= 0:
+        fence_end = text.find("```", fence_start + 3)
+        if fence_end > fence_start:
+            fenced = text[fence_start + 3 : fence_end].strip()
+            if fenced.startswith("json"):
+                fenced = fenced[4:].strip()
+            text = fenced
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("模型返回中没有找到 JSON 对象。")
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        ch = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    raise ValueError("模型返回中的 JSON 对象不完整。")
+
+
+def collect_fields(
+    base_url: str,
+    api_key: str,
+    model: str,
+    fields_text: str,
+    ocr_text: str,
+    timeout_sec: float = 30,
+    temperature: float = 0,
+    system_prompt: str = "",
+) -> Dict:
+    fields = parse_fields_text(fields_text)
+    ocr_text = (ocr_text or "").strip()
+    if not ocr_text:
+        raise ValueError("OCR 文本为空，无法进行字段采集。")
+
+    fields_desc = []
+    for field in fields:
+        desc = f"：{field['description']}" if field["description"] else ""
+        fields_desc.append(f"- {field['name']}{desc}")
+    default_system_prompt = (
+        "你是一个严格的信息抽取助手。"
+        "只允许根据用户提供的 OCR 文本提取信息。"
+        "必须只返回 JSON 对象，不能输出解释、Markdown 或代码块以外的内容。"
+        "如果某个字段无法确定，填空字符串。"
+    )
+    if (system_prompt or "").strip():
+        default_system_prompt += "\n额外要求：\n" + system_prompt.strip()
+
+    user_prompt = (
+        "请从下面 OCR 文本中提取字段，并仅返回一个 JSON 对象。\n\n"
+        "字段列表：\n"
+        f"{os.linesep.join(fields_desc)}\n\n"
+        "OCR 文本：\n"
+        "<<<OCR>>>\n"
+        f"{ocr_text}\n"
+        "<<<OCR_END>>>"
+    )
+    completion = _chat_completion(
+        base_url,
+        api_key,
+        model,
+        [
+            {"role": "system", "content": default_system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        timeout_sec,
+        temperature,
+    )
+    raw_content = _get_message_content(completion)
+    json_text = _find_json_object_text(raw_content)
+    parsed = json.loads(json_text)
+    if not isinstance(parsed, dict):
+        raise ValueError("模型返回的 JSON 不是对象。")
+    field_items = []
+    row = {}
+    for field in fields:
+        value = parsed.get(field["name"], "")
+        if value is None:
+            value = ""
+        elif isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False)
+        else:
+            value = str(value)
+        row[field["name"]] = value
+        field_items.append(
+            {
+                "name": field["name"],
+                "description": field["description"],
+                "value": value,
+            }
+        )
+    return {
+        "model": model,
+        "fields": field_items,
+        "row": row,
+        "raw_content": raw_content,
+        "raw_response": completion,
+    }
+
+
+def resolve_output_dir(output_dir: str) -> str:
+    raw_dir = (output_dir or "").strip() or "./field_collector_output"
+    return os.path.abspath(os.path.expanduser(raw_dir))
+
+
+def _safe_prefix(prefix: str) -> str:
+    prefix = (prefix or "").strip() or "field_collect"
+    cleaned = []
+    for ch in prefix:
+        if ch.isalnum() or ch in ("-", "_"):
+            cleaned.append(ch)
+        else:
+            cleaned.append("_")
+    return "".join(cleaned).strip("_") or "field_collect"
+
+
+def _get_output_paths(
+    output_dir: str,
+    file_prefix: str,
+    field_names: List[str],
+    timestamp: float,
+) -> Tuple[str, str]:
+    dt = datetime.fromtimestamp(timestamp)
+    day = dt.strftime("%Y%m%d")
+    prefix = _safe_prefix(file_prefix)
+    txt_path = os.path.join(output_dir, f"{prefix}_{day}.txt")
+    schema_key = "|".join(field_names).encode("utf-8")
+    schema_hash = hashlib.sha1(schema_key).hexdigest()[:8]
+    csv_path = os.path.join(output_dir, f"{prefix}_{day}_{schema_hash}.csv")
+    return txt_path, csv_path
+
+
+def save_record(
+    output_dir: str,
+    file_prefix: str,
+    save_mode: str,
+    timestamp: float,
+    model: str,
+    source_label: str,
+    ocr_text: str,
+    fields: List[Dict[str, str]],
+    include_ocr_text: bool = True,
+) -> Dict[str, str]:
+    save_mode = (save_mode or "both").strip().lower()
+    if save_mode not in ("txt", "csv", "both"):
+        raise ValueError(f"不支持的保存方式：{save_mode}")
+    output_dir = resolve_output_dir(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    field_names = [item["name"] for item in fields]
+    txt_path, csv_path = _get_output_paths(output_dir, file_prefix, field_names, timestamp)
+    dt = datetime.fromtimestamp(timestamp)
+    paths = {}
+
+    with _WRITE_LOCK:
+        if save_mode in ("txt", "both"):
+            lines = [
+                f"[{dt.strftime('%Y-%m-%d %H:%M:%S')}]",
+                f"model: {model}",
+                f"source: {source_label}",
+            ]
+            if include_ocr_text:
+                lines.extend(["ocr_text:", ocr_text or ""])
+            lines.append("fields:")
+            for item in fields:
+                lines.append(f"{item['name']}: {item['value']}")
+            lines.append("")
+            with open(txt_path, "a", encoding="utf-8") as file:
+                file.write("\n".join(lines) + "\n")
+            paths["txt"] = txt_path
+
+        if save_mode in ("csv", "both"):
+            headers = ["timestamp", "model", "source"]
+            if include_ocr_text:
+                headers.append("ocr_text")
+            headers.extend(field_names)
+
+            row = {
+                "timestamp": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "model": model,
+                "source": source_label,
+            }
+            if include_ocr_text:
+                row["ocr_text"] = ocr_text or ""
+            for item in fields:
+                row[item["name"]] = item["value"]
+
+            is_new = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
+            encoding = "utf-8-sig" if is_new else "utf-8"
+            with open(csv_path, "a", encoding=encoding, newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=headers)
+                if is_new:
+                    writer.writeheader()
+                writer.writerow(row)
+            paths["csv"] = csv_path
+
+    return paths
