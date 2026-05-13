@@ -16,6 +16,8 @@ from utils.llm_field_collector import (  # noqa: E402
     collect_fields,
     list_models,
     parse_fields_text,
+    resolve_output_dir,
+    save_error_record,
     save_record,
     test_connection,
 )
@@ -128,6 +130,24 @@ class LlmFieldCollectorTests(unittest.TestCase):
             self.assertTrue(csv_path.exists())
             self.assertIn("姓名: 张三", txt_path.read_text(encoding="utf-8"))
             self.assertIn("姓名", csv_path.read_text(encoding="utf-8-sig"))
+
+    def test_resolve_output_dir_accepts_file_url(self):
+        path = resolve_output_dir("file:///F:/CodexTemp/field-output")
+        self.assertEqual(path, r"F:\CodexTemp\field-output")
+
+    def test_save_error_record(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            path = save_error_record(
+                temp_dir,
+                "collect",
+                1710000000,
+                "screenshot",
+                "模型返回不是 JSON",
+                "姓名 张三",
+            )
+            text = Path(path).read_text(encoding="utf-8")
+            self.assertIn("error: 模型返回不是 JSON", text)
+            self.assertIn("ocr_text:", text)
 
 
 if __name__ == "__main__":

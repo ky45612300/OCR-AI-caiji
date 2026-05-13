@@ -9,6 +9,7 @@ from ..utils.llm_field_collector import (
     collect_fields,
     list_models,
     resolve_output_dir,
+    save_error_record,
     save_record,
     test_connection,
 )
@@ -105,7 +106,7 @@ class FieldCollector(Page):
         fields_text = (configDict.get("collect.fields") or "").strip()
         if not fields_text:
             raise ValueError("请先填写采集字段。")
-        resolve_output_dir(configDict.get("collect.outputDir", ""))
+        os.makedirs(resolve_output_dir(configDict.get("collect.outputDir", "")), exist_ok=True)
 
     def _fetch_models_task(self, llm_info):
         try:
@@ -152,9 +153,16 @@ class FieldCollector(Page):
         file_prefix = configDict.get("collect.filePrefix", "")
         include_ocr_text = bool(configDict.get("collect.includeOcrText", True))
         fields_text = configDict.get("collect.fields", "")
+        resolved_output_dir = resolve_output_dir(output_dir)
+        os.makedirs(resolved_output_dir, exist_ok=True)
 
         for index, source in enumerate(source_items, start=1):
-            payload = {"ok": False, "index": index, "total": total}
+            payload = {
+                "ok": False,
+                "index": index,
+                "total": total,
+                "outputDir": resolved_output_dir,
+            }
             try:
                 ocr_res = self._run_ocr(source, configDict)
                 payload["ocr"] = {
@@ -212,8 +220,20 @@ class FieldCollector(Page):
                 payload.setdefault("fields", [])
                 payload.setdefault("row", {})
                 payload.setdefault("rawContent", "")
-                payload.setdefault("savedPaths", {})
                 payload["message"] = str(exc)
+                try:
+                    error_path = save_error_record(
+                        output_dir,
+                        file_prefix,
+                        time.time(),
+                        payload.get("sourceLabel", source.get("source_label", "")),
+                        payload["message"],
+                        payload.get("ocr", {}).get("text", ""),
+                    )
+                    payload["savedPaths"] = {"error": error_path}
+                except Exception as save_exc:
+                    payload["savedPaths"] = {}
+                    payload["message"] = f"{payload['message']}；同时写入错误记录失败：{save_exc}"
                 last_message = payload["message"]
             self.callQmlInMain("onCollectResult", payload)
 

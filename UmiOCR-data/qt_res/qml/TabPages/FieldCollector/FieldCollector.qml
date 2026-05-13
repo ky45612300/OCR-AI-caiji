@@ -20,6 +20,7 @@ TabPage {
     property string latestSavedPathsText: ""
     property var latestFields: []
     property var latestModels: []
+    property string currentModel: ""
 
     function fetchModels() {
         serviceBusy = true
@@ -117,19 +118,43 @@ TabPage {
 
     function applyModelList(models) {
         latestModels = models || []
-        if((configsComp.getValue("llm.model") || "") === "" && latestModels.length > 0) {
-            configsComp.setValue("llm.model", latestModels[0], true)
+        refreshCurrentModel()
+        if(currentModel === "" && latestModels.length > 0) {
+            selectModel(latestModels[0], false)
         }
+    }
+
+    function refreshCurrentModel() {
+        currentModel = configsComp.getValue("llm.model") || ""
+    }
+
+    function selectedModel() {
+        return currentModel
+    }
+
+    function selectModel(model, showMessage=true) {
+        if(!model)
+            return
+        currentModel = model
+        configsComp.setValue("llm.model", model, true, true)
+        statusText = qsTr("已选择模型：%1").arg(model)
+        if(showMessage)
+            qmlapp.popup.simple(qsTr("已选择模型"), model)
     }
 
     function onModelsFetched(payload) {
         serviceBusy = false
         applyModelList(payload.models)
         statusText = payload.message
-        if(payload.ok)
-            qmlapp.popup.simple(qsTr("模型列表拉取完成"), payload.message)
-        else
+        if(payload.ok) {
+            tabPanel.currentIndex = 1
+            const extra = latestModels.length > 0 ?
+                qsTr("\n请在结果页的模型按钮中选择要使用的模型。") : ""
+            qmlapp.popup.simple(qsTr("模型列表拉取完成"), payload.message + extra)
+        }
+        else {
             qmlapp.popup.message(qsTr("模型列表拉取失败"), payload.message, "error")
+        }
     }
 
     function onConnectionTested(payload) {
@@ -143,6 +168,7 @@ TabPage {
     }
 
     function onCollectBatchStart(total) {
+        refreshCurrentModel()
         collecting = true
         statusText = qsTr("正在采集，共 %1 项...").arg(total)
         tabPanel.currentIndex = 1
@@ -374,6 +400,58 @@ TabPage {
                                     text: latestSavedPathsText
                                     color: theme.specialTextColor
                                     wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            visible: latestModels.length > 0
+                            width: parent.width
+                            color: theme.bgColor
+                            border.width: 1
+                            border.color: theme.coverColor2
+                            radius: size_.btnRadius
+                            height: visible ? modelColumn.height + size_.spacing * 2 : 0
+
+                            Column {
+                                id: modelColumn
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: size_.spacing
+                                spacing: size_.smallSpacing
+
+                                Text_ {
+                                    text: qsTr("选择模型")
+                                    color: theme.textColor
+                                }
+                                Text_ {
+                                    text: qsTr("当前模型：%1").arg(selectedModel() || qsTr("未选择"))
+                                    color: selectedModel() ? theme.specialTextColor : theme.noColor
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Flow {
+                                    id: modelFlow
+                                    width: modelColumn.width
+                                    height: childrenRect.height
+                                    spacing: size_.smallSpacing
+
+                                    Repeater {
+                                        model: latestModels.length
+
+                                        Button_ {
+                                            width: Math.min(modelFlow.width, size_.line * 8)
+                                            height: size_.line * 1.25
+                                            text_: latestModels[index]
+                                            toolTip: latestModels[index]
+                                            bold_: selectedModel() === latestModels[index]
+                                            textColor_: selectedModel() === latestModels[index] ? theme.bgColor : theme.textColor
+                                            bgColor_: selectedModel() === latestModels[index] ? theme.specialTextColor : theme.coverColor1
+                                            borderWidth: selectedModel() === latestModels[index] ? 0 : 1
+                                            borderColor: theme.coverColor2
+                                            onClicked: collectorPage.selectModel(latestModels[index])
+                                        }
+                                    }
                                 }
                             }
                         }

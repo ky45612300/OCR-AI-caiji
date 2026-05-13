@@ -5,7 +5,7 @@ import os
 import threading
 from datetime import datetime
 from typing import Dict, List, Tuple
-from urllib import error, request
+from urllib import error, parse, request
 
 
 _WRITE_LOCK = threading.Lock()
@@ -285,7 +285,15 @@ def collect_fields(
 
 
 def resolve_output_dir(output_dir: str) -> str:
-    raw_dir = (output_dir or "").strip() or "./field_collector_output"
+    raw_dir = (output_dir or "").strip().strip('"').strip("'")
+    raw_dir = raw_dir or "./field_collector_output"
+    if raw_dir.startswith("file:"):
+        parsed = parse.urlparse(raw_dir)
+        if parsed.scheme == "file":
+            raw_dir = parse.unquote(parsed.path or "")
+            if os.name == "nt" and raw_dir.startswith("/") and len(raw_dir) > 2:
+                if raw_dir[2] == ":":
+                    raw_dir = raw_dir[1:]
     return os.path.abspath(os.path.expanduser(raw_dir))
 
 
@@ -380,3 +388,31 @@ def save_record(
             paths["csv"] = csv_path
 
     return paths
+
+
+def save_error_record(
+    output_dir: str,
+    file_prefix: str,
+    timestamp: float,
+    source_label: str,
+    message: str,
+    ocr_text: str = "",
+) -> str:
+    output_dir = resolve_output_dir(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    dt = datetime.fromtimestamp(timestamp)
+    prefix = _safe_prefix(file_prefix)
+    path = os.path.join(output_dir, f"{prefix}_{dt.strftime('%Y%m%d')}_errors.txt")
+
+    with _WRITE_LOCK:
+        lines = [
+            f"[{dt.strftime('%Y-%m-%d %H:%M:%S')}]",
+            f"source: {source_label}",
+            f"error: {message}",
+        ]
+        if ocr_text:
+            lines.extend(["ocr_text:", ocr_text])
+        lines.append("")
+        with open(path, "a", encoding="utf-8") as file:
+            file.write("\n".join(lines) + "\n")
+    return path
