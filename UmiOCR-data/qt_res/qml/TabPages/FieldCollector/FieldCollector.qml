@@ -44,6 +44,16 @@ TabPage {
         }
     }
 
+    function saveSample() {
+        refreshOutputDir()
+        statusText = qsTr("正在写入测试样例...")
+        const res = callPy("saveSample", configsComp.getValueDict())
+        if(!res.startsWith("[Success]")) {
+            collecting = false
+            qmlapp.popup.message(qsTr("写入测试样例失败"), res, "error")
+        }
+    }
+
     function openOutputDir() {
         const path = refreshOutputDir()
         if(path) {
@@ -97,10 +107,20 @@ TabPage {
             return
         }
         if(res.text) {
-            qmlapp.popup.simple(qsTr("剪贴板中是文本"), res.text)
+            imageText.showTextBoxes([])
+            latestOcrText = res.text
+            latestRawContent = ""
+            latestSavedPathsText = ""
+            latestFields = []
+            statusText = qsTr("正在采集剪贴板文本...")
+            const collectRes = callPy("collectText", res.text, configsComp.getValueDict())
+            if(!collectRes.startsWith("[Success]")) {
+                collecting = false
+                qmlapp.popup.message(qsTr("启动文本采集失败"), collectRes, "error")
+            }
             return
         }
-        qmlapp.popup.simple(qsTr("剪贴板中没有可识别图片"), "")
+        qmlapp.popup.simple(qsTr("剪贴板中没有可采集内容"), qsTr("请复制企业信息文本，或复制/拖入图片后再试。"))
     }
 
     function ocrPaths(paths) {
@@ -164,12 +184,12 @@ TabPage {
         serviceBusy = false
         applyModelList(payload.models)
         statusText = payload.ok ?
-            qsTr("%1 请选择模型，然后截图、粘贴或拖入图片开始采集。").arg(payload.message) :
+            qsTr("%1 请点击模型卡片或下拉框选择模型，然后截图、粘贴文本/图片或拖入图片开始采集。").arg(payload.message) :
             payload.message
         if(payload.ok) {
             tabPanel.currentIndex = 1
             const extra = latestModels.length > 0 ?
-                qsTr("\n请在结果页的模型列表中点击要使用的模型。") : ""
+                qsTr("\n可以直接点击模型卡片；点“返回设置”可回到参数页。") : ""
             qmlapp.popup.simple(qsTr("模型列表拉取完成"), payload.message + extra)
         }
         else {
@@ -281,7 +301,7 @@ TabPage {
                 height: width
                 icon_: "paste"
                 color: theme.textColor
-                toolTip: qsTr("粘贴图片")
+                toolTip: qsTr("粘贴文本或图片采集")
                 onClicked: collectorPage.paste()
             }
         }
@@ -332,7 +352,7 @@ TabPage {
                                 color: theme.textColor,
                                 bgColor: theme.bgColor,
                                 text: qsTr("粘贴"),
-                                toolTip: qsTr("粘贴图片"),
+                                toolTip: qsTr("粘贴文本或图片采集"),
                             },
                         ]
                     }
@@ -368,7 +388,7 @@ TabPage {
                 DefaultTips {
                     visibleFlag: (collecting || serviceBusy) ? "run" : "none"
                     anchors.fill: parent
-                    tips: qsTr("截图、拖入或粘贴图片")
+                    tips: qsTr("截图、拖入图片，或粘贴文本/图片")
                 }
             }
         }
@@ -429,6 +449,36 @@ TabPage {
                                     color: theme.specialTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }
+                                Row {
+                                    width: statusColumn.width
+                                    height: size_.line * 1.3
+                                    spacing: size_.smallSpacing
+
+                                    Button_ {
+                                        width: size_.line * 4.5
+                                        height: parent.height
+                                        text_: qsTr("返回设置")
+                                        bgColor_: theme.bgColor
+                                        textColor_: theme.textColor
+                                        onClicked: tabPanel.currentIndex = 0
+                                    }
+                                    Button_ {
+                                        width: size_.line * 5.2
+                                        height: parent.height
+                                        text_: qsTr("测试保存")
+                                        bgColor_: theme.bgColor
+                                        textColor_: theme.yesColor
+                                        onClicked: collectorPage.saveSample()
+                                    }
+                                    Button_ {
+                                        width: size_.line * 4.5
+                                        height: parent.height
+                                        text_: qsTr("打开目录")
+                                        bgColor_: theme.bgColor
+                                        textColor_: theme.specialTextColor
+                                        onClicked: collectorPage.openOutputDir()
+                                    }
+                                }
                             }
                         }
 
@@ -454,7 +504,7 @@ TabPage {
                                 }
                                 Text_ {
                                     text: latestModels.length > 0 ?
-                                        qsTr("从下拉框中选择模型，再点击截图/粘贴/拖入图片开始采集。") :
+                                        qsTr("点击下方模型卡片或下拉框选择模型，再截图、粘贴文本/图片或拖入图片开始采集。") :
                                         qsTr("请先在设置页填写接口地址，并点击“拉取模型列表”。")
                                     color: theme.subTextColor
                                     wrapMode: Text.WrapAnywhere
@@ -544,6 +594,14 @@ TabPage {
                                     Button_ {
                                         width: size_.line * 4.5
                                         height: parent.height
+                                        text_: qsTr("测试保存")
+                                        bgColor_: theme.coverColor1
+                                        textColor_: theme.yesColor
+                                        onClicked: collectorPage.saveSample()
+                                    }
+                                    Button_ {
+                                        width: size_.line * 4.5
+                                        height: parent.height
                                         text_: qsTr("打开目录")
                                         bgColor_: theme.coverColor1
                                         textColor_: theme.textColor
@@ -582,23 +640,44 @@ TabPage {
                                 spacing: size_.smallSpacing
 
                                 Text_ {
-                                    text: qsTr("已获取模型")
+                                    text: qsTr("点击选择模型")
                                     color: theme.textColor
                                 }
                                 Repeater {
-                                    model: Math.min(latestModels.length, 8)
-                                    Text_ {
+                                    model: Math.min(latestModels.length, 12)
+                                    Rectangle {
+                                        property string modelName: latestModels[index]
                                         width: recentModelColumn.width
-                                        text: latestModels[index]
-                                        color: latestModels[index] === selectedModel() ? theme.specialTextColor : theme.subTextColor
-                                        font.bold: latestModels[index] === selectedModel()
-                                        elide: Text.ElideMiddle
-                                        clip: true
+                                        height: size_.line * 1.25
+                                        color: modelName === selectedModel() ? theme.coverColor3 : theme.coverColor1
+                                        border.width: 1
+                                        border.color: modelName === selectedModel() ? theme.specialTextColor : theme.coverColor2
+                                        radius: size_.btnRadius
+
+                                        Text_ {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.leftMargin: size_.smallSpacing
+                                            anchors.rightMargin: size_.smallSpacing
+                                            text: modelName === selectedModel() ? qsTr("已选：%1").arg(modelName) : modelName
+                                            color: modelName === selectedModel() ? theme.specialTextColor : theme.textColor
+                                            font.bold: modelName === selectedModel()
+                                            elide: Text.ElideMiddle
+                                            verticalAlignment: Text.AlignVCenter
+                                            clip: true
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: collectorPage.selectModel(modelName)
+                                        }
                                     }
                                 }
                                 Text_ {
-                                    visible: latestModels.length > 8
-                                    text: qsTr("还有 %1 个模型，请在上方下拉框中查看。").arg(latestModels.length - 8)
+                                    visible: latestModels.length > 12
+                                    text: qsTr("还有 %1 个模型，请在上方下拉框中查看。").arg(latestModels.length - 12)
                                     color: theme.subTextColor
                                 }
                             }
@@ -661,7 +740,7 @@ TabPage {
                                 }
                                 Text_ {
                                     visible: latestFields.length === 0
-                                    text: qsTr("暂无采集结果。请先选择模型，然后在左侧截图、粘贴或拖入图片；仅设置采集字段不会生成文件。")
+                                    text: qsTr("暂无采集结果。请先选择模型，然后截图、粘贴文本/图片或拖入图片；也可点“测试保存”确认目录可写。")
                                     color: theme.subTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }

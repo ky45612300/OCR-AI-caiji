@@ -8,10 +8,14 @@ from ..mission.mission_ocr import MissionOCR
 from ..utils.llm_field_collector import (
     collect_fields,
     list_models,
+    parse_fields_text,
+    prepare_output_dir,
     resolve_output_dir,
     save_error_record,
     save_record,
+    save_sample_record,
     test_connection,
+    write_last_run,
 )
 from ..utils.thread_pool import threadRun
 from ..ocr.output.tools import getDataText
@@ -68,10 +72,31 @@ class FieldCollector(Page):
         ]
         return self._start_collect(source_items, configDict)
 
+    def collectText(self, text, configDict):
+        text = (text or "").strip()
+        if not text:
+            return "[Error] 剪贴板文本为空。"
+        source_items = [
+            {
+                "source_type": "text",
+                "text": text,
+                "source_label": "clipboard-text",
+            }
+        ]
+        return self._start_collect(source_items, configDict)
+
+    def saveSample(self, configDict):
+        threadRun(self._save_sample_task, dict(configDict))
+        return "[Success]"
+
     def resolveOutputDir(self, configDict):
-        path = resolve_output_dir(configDict.get("collect.outputDir", ""))
-        os.makedirs(path, exist_ok=True)
-        return path
+        info = prepare_output_dir(
+            configDict.get("collect.outputDir", ""),
+            configDict.get("collect.fields", ""),
+            configDict.get("collect.saveMode", "both"),
+            bool(configDict.get("collect.includeOcrText", True)),
+        )
+        return info["dir"]
 
     def _start_collect(self, source_items, configDict):
         try:
@@ -106,7 +131,12 @@ class FieldCollector(Page):
         fields_text = (configDict.get("collect.fields") or "").strip()
         if not fields_text:
             raise ValueError("请先填写采集字段。")
-        os.makedirs(resolve_output_dir(configDict.get("collect.outputDir", "")), exist_ok=True)
+        prepare_output_dir(
+            configDict.get("collect.outputDir", ""),
+            fields_text,
+            configDict.get("collect.saveMode", "both"),
+            bool(configDict.get("collect.includeOcrText", True)),
+        )
 
     def _fetch_models_task(self, llm_info):
         try:
@@ -118,7 +148,7 @@ class FieldCollector(Page):
             payload = {
                 "ok": True,
                 "models": result["models"],
-                "message": f"共获取到 {len(result['models'])} 个模型。",
+                "message": f"已整理出 {len(result['models'])} 个可用文本模型。",
             }
         except Exception as exc:
             payload = {"ok": False, "models": [], "message": str(exc)}
@@ -153,8 +183,23 @@ class FieldCollector(Page):
         file_prefix = configDict.get("collect.filePrefix", "")
         include_ocr_text = bool(configDict.get("collect.includeOcrText", True))
         fields_text = configDict.get("collect.fields", "")
-        resolved_output_dir = resolve_output_dir(output_dir)
-        os.makedirs(resolved_output_dir, exist_ok=True)
+        output_info = prepare_output_dir(
+            output_dir,
+            fields_text,
+            save_mode,
+            include_ocr_text,
+        )
+        resolved_output_dir = output_info["dir"]
+        write_last_run(
+            resolved_output_dir,
+            {
+                "status": "running",
+                "message": f"开始采集，共 {total} 项。",
+                "total": total,
+                "success_count": 0,
+                "paths": output_info,
+            },
+        )
 
         for index, source in enumerate(source_items, start=1):
             payload = {
@@ -164,24 +209,15 @@ class FieldCollector(Page):
                 "outputDir": resolved_output_dir,
             }
             try:
-                ocr_res = self._run_ocr(source, configDict)
-                payload["ocr"] = {
-                    "code": ocr_res.get("code", 0),
-                    "text": getDataText(ocr_res["data"]) if ocr_res.get("code") == 100 else "",
-                    "raw": ocr_res,
-                }
+                text_info = self._read_source_text(source, configDict)
+                payload["ocr"] = text_info["ocr"]
                 payload["source"] = {
                     "imgID": source.get("imgID", ""),
                     "imgPath": source.get("imgPath", ""),
+                    "type": source.get("source_type", ""),
                     "label": source.get("source_label", ""),
                 }
                 payload["sourceLabel"] = source.get("source_label", "")
-
-                if ocr_res.get("code") != 100:
-                    raise RuntimeError(
-                        ocr_res.get("data")
-                        or f"OCR 识别失败，状态码：{ocr_res.get('code', 0)}"
-                    )
 
                 ocr_text = payload["ocr"]["text"]
                 collect_res = collect_fields(
@@ -194,9 +230,9 @@ class FieldCollector(Page):
                     llm_info["temperature"],
                     llm_info["system_prompt"],
                 )
-                timestamp = ocr_res.get("timestamp", time.time())
+                timestamp = text_info["timestamp"]
                 saved_paths = save_record(
-                    output_dir,
+                    resolved_output_dir,
                     file_prefix,
                     save_mode,
                     timestamp,
@@ -206,13 +242,26 @@ class FieldCollector(Page):
                     collect_res["fields"],
                     include_ocr_text,
                 )
+                saved_paths["last_run"] = write_last_run(
+                    resolved_output_dir,
+                    {
+                        "status": "success",
+                        "message": "采集完成，结果已追加到 records.csv。",
+                        "index": index,
+                        "total": total,
+                        "success_count": success_count + 1,
+                        "source": payload["source"],
+                        "fields": collect_res["fields"],
+                        "paths": saved_paths,
+                    },
+                )
                 payload["ok"] = True
                 payload["timestamp"] = timestamp
                 payload["fields"] = collect_res["fields"]
                 payload["row"] = collect_res["row"]
                 payload["rawContent"] = collect_res["raw_content"]
                 payload["savedPaths"] = saved_paths
-                payload["message"] = "采集完成。"
+                payload["message"] = "采集完成，已写入 records.csv。"
                 success_count += 1
                 last_message = payload["message"]
             except Exception as exc:
@@ -223,14 +272,27 @@ class FieldCollector(Page):
                 payload["message"] = str(exc)
                 try:
                     error_path = save_error_record(
-                        output_dir,
+                        resolved_output_dir,
                         file_prefix,
                         time.time(),
                         payload.get("sourceLabel", source.get("source_label", "")),
                         payload["message"],
                         payload.get("ocr", {}).get("text", ""),
                     )
-                    payload["savedPaths"] = {"error": error_path}
+                    saved_paths = {"error": error_path}
+                    saved_paths["last_run"] = write_last_run(
+                        resolved_output_dir,
+                        {
+                            "status": "error",
+                            "message": payload["message"],
+                            "index": index,
+                            "total": total,
+                            "success_count": success_count,
+                            "source": payload.get("source", {}),
+                            "paths": saved_paths,
+                        },
+                    )
+                    payload["savedPaths"] = saved_paths
                 except Exception as save_exc:
                     payload["savedPaths"] = {}
                     payload["message"] = f"{payload['message']}；同时写入错误记录失败：{save_exc}"
@@ -246,6 +308,114 @@ class FieldCollector(Page):
                 "message": last_message,
             },
         )
+
+    def _save_sample_task(self, configDict):
+        self.callQmlInMain("onCollectBatchStart", 1)
+        output_dir = configDict.get("collect.outputDir", "")
+        save_mode = configDict.get("collect.saveMode", "both")
+        file_prefix = configDict.get("collect.filePrefix", "")
+        include_ocr_text = bool(configDict.get("collect.includeOcrText", True))
+        fields_text = configDict.get("collect.fields", "")
+        resolved_output_dir = resolve_output_dir(output_dir)
+        payload = {
+            "ok": False,
+            "index": 1,
+            "total": 1,
+            "outputDir": resolved_output_dir,
+            "sourceLabel": "sample",
+            "source": {"type": "sample", "label": "sample", "imgID": "", "imgPath": ""},
+            "ocr": {"code": 0, "text": "", "raw": {"code": 0, "data": []}},
+        }
+        try:
+            field_defs = parse_fields_text(fields_text)
+            paths = save_sample_record(
+                resolved_output_dir,
+                file_prefix,
+                save_mode,
+                fields_text,
+                include_ocr_text,
+            )
+            payload["ok"] = True
+            sample_values = {
+                "公司名称": "示例科技有限公司",
+                "姓名/法人": "张三",
+                "电话": "13800138000",
+                "邮箱": "demo@example.com",
+                "地址": "上海市徐汇区示例路 100 号",
+            }
+            payload["fields"] = [
+                {
+                    "name": item["name"],
+                    "description": item["description"],
+                    "value": sample_values.get(item["name"], f"测试{item['name']}"),
+                }
+                for item in field_defs
+            ]
+            payload["row"] = {item["name"]: item["value"] for item in payload["fields"]}
+            payload["ocr"]["text"] = "\n".join(
+                [f"{item['name']}：{item['value']}" for item in payload["fields"]]
+            )
+            payload["rawContent"] = "测试样例，无需调用模型。"
+            payload["savedPaths"] = paths
+            payload["message"] = "测试样例已写入 records.csv。"
+            summary = {"ok": True, "successCount": 1, "total": 1, "message": payload["message"]}
+        except Exception as exc:
+            logger.error("FieldCollector save sample failed.", exc_info=True, stack_info=True)
+            payload["fields"] = []
+            payload["row"] = {}
+            payload["rawContent"] = ""
+            payload["message"] = str(exc)
+            try:
+                error_path = save_error_record(
+                    resolved_output_dir,
+                    file_prefix,
+                    time.time(),
+                    "sample",
+                    payload["message"],
+                    "",
+                )
+                payload["savedPaths"] = {"error": error_path}
+            except Exception:
+                payload["savedPaths"] = {}
+            summary = {"ok": False, "successCount": 0, "total": 1, "message": payload["message"]}
+        self.callQmlInMain("onCollectResult", payload)
+        self.callQmlInMain("onCollectBatchEnd", summary)
+
+    def _read_source_text(self, source, configDict):
+        if source.get("source_type") == "text":
+            text = (source.get("text") or "").strip()
+            if not text:
+                raise RuntimeError("剪贴板文本为空。")
+            return {
+                "timestamp": time.time(),
+                "ocr": {
+                    "code": 100,
+                    "text": text,
+                    "raw": {
+                        "code": 0,
+                        "data": [],
+                        "message": "剪贴板文本直接采集，无需 OCR。",
+                    },
+                },
+            }
+
+        ocr_res = self._run_ocr(source, configDict)
+        ocr_text = getDataText(ocr_res["data"]) if ocr_res.get("code") == 100 else ""
+        if ocr_res.get("code") != 100:
+            raise RuntimeError(
+                ocr_res.get("data")
+                or f"OCR 识别失败，状态码：{ocr_res.get('code', 0)}"
+            )
+        if not (ocr_text or "").strip():
+            raise RuntimeError("OCR 没有识别到可采集文本。")
+        return {
+            "timestamp": ocr_res.get("timestamp", time.time()),
+            "ocr": {
+                "code": ocr_res.get("code", 0),
+                "text": ocr_text,
+                "raw": ocr_res,
+            },
+        }
 
     def _run_ocr(self, source, configDict):
         if "bytes" in source:

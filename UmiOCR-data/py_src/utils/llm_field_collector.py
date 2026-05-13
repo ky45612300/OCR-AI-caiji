@@ -1,5 +1,4 @@
 import csv
-import hashlib
 import json
 import os
 import threading
@@ -9,6 +8,11 @@ from urllib import error, parse, request
 
 
 _WRITE_LOCK = threading.Lock()
+RECORDS_TXT_NAME = "records.txt"
+RECORDS_CSV_NAME = "records.csv"
+ERRORS_TXT_NAME = "errors.txt"
+LAST_RUN_NAME = "last_run.json"
+MAX_MODEL_LIST_SIZE = 80
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -91,16 +95,53 @@ def list_models(base_url: str, api_key: str = "", timeout_sec: float = 30) -> Di
         model_id = item.get("id")
         if model_id:
             models.append(model_id)
-    models = _sort_models_for_display(models)
-    return {"models": models, "raw": payload}
+    all_models = _sort_models_for_display(models)
+    models = _filter_chat_models_for_display(all_models)
+    if not models:
+        models = all_models
+    return {
+        "models": models[:MAX_MODEL_LIST_SIZE],
+        "all_models": all_models,
+        "raw": payload,
+    }
+
+
+def _filter_chat_models_for_display(models: List[str]) -> List[str]:
+    noisy_words = [
+        "audio",
+        "bge-",
+        "codex-mini",
+        "dall",
+        "diffusion",
+        "embed",
+        "embedding",
+        "image",
+        "moderation",
+        "rerank",
+        "speech",
+        "stt",
+        "tts",
+        "whisper",
+    ]
+    filtered = []
+    for model in models:
+        text = model.lower()
+        if any(word in text for word in noisy_words):
+            continue
+        filtered.append(model)
+    return filtered
 
 
 def _sort_models_for_display(models: List[str]) -> List[str]:
     priority_words = [
+        "gpt-5.1",
         "gpt-5",
+        "gpt-4.1",
+        "gpt-4o",
         "gpt-4",
+        "o4",
+        "o3",
         "gpt",
-        "openai",
         "claude",
         "deepseek",
         "qwen",
@@ -342,14 +383,113 @@ def _get_output_paths(
     field_names: List[str],
     timestamp: float,
 ) -> Tuple[str, str]:
-    dt = datetime.fromtimestamp(timestamp)
-    day = dt.strftime("%Y%m%d")
-    prefix = _safe_prefix(file_prefix)
-    txt_path = os.path.join(output_dir, f"{prefix}_{day}.txt")
-    schema_key = "|".join(field_names).encode("utf-8")
-    schema_hash = hashlib.sha1(schema_key).hexdigest()[:8]
-    csv_path = os.path.join(output_dir, f"{prefix}_{day}_{schema_hash}.csv")
+    txt_path = os.path.join(output_dir, RECORDS_TXT_NAME)
+    csv_path = os.path.join(output_dir, RECORDS_CSV_NAME)
     return txt_path, csv_path
+
+
+def _write_json_file(path: str, payload: Dict) -> None:
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as file:
+        json.dump(payload, file, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def write_last_run(output_dir: str, payload: Dict) -> str:
+    output_dir = resolve_output_dir(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(output_dir, LAST_RUN_NAME)
+    body = dict(payload or {})
+    body.setdefault("updated_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    body.setdefault("output_dir", output_dir)
+    with _WRITE_LOCK:
+        _write_json_file(path, body)
+    return path
+
+
+def _read_csv_header(path: str) -> List[str]:
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return []
+    with open(path, "r", encoding="utf-8-sig", newline="") as file:
+        reader = csv.reader(file)
+        try:
+            return next(reader)
+        except StopIteration:
+            return []
+
+
+def _write_csv_header(path: str, headers: List[str]) -> None:
+    with open(path, "w", encoding="utf-8-sig", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=headers)
+        writer.writeheader()
+
+
+def _ensure_csv_header(path: str, headers: List[str]) -> str:
+    old_header = _read_csv_header(path)
+    if not old_header:
+        _write_csv_header(path, headers)
+        return ""
+    if old_header == headers:
+        return ""
+
+    dt = datetime.now().strftime("%Y%m%d_%H%M%S")
+    archive_path = os.path.join(os.path.dirname(path), f"records_{dt}.csv")
+    os.replace(path, archive_path)
+    _write_csv_header(path, headers)
+    return archive_path
+
+
+def _build_record_headers(field_names: List[str], include_ocr_text: bool) -> List[str]:
+    headers = ["timestamp", "model", "source"]
+    if include_ocr_text:
+        headers.append("ocr_text")
+    headers.extend(field_names)
+    return headers
+
+
+def prepare_output_dir(
+    output_dir: str,
+    fields_text: str = "",
+    save_mode: str = "both",
+    include_ocr_text: bool = True,
+) -> Dict[str, str]:
+    save_mode = (save_mode or "both").strip().lower()
+    output_dir = resolve_output_dir(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    paths = {
+        "dir": output_dir,
+        "last_run": os.path.join(output_dir, LAST_RUN_NAME),
+    }
+
+    with _WRITE_LOCK:
+        if save_mode in ("txt", "both"):
+            txt_path = os.path.join(output_dir, RECORDS_TXT_NAME)
+            if not os.path.exists(txt_path):
+                with open(txt_path, "w", encoding="utf-8") as file:
+                    file.write("")
+            paths["txt"] = txt_path
+
+        if save_mode in ("csv", "both"):
+            csv_path = os.path.join(output_dir, RECORDS_CSV_NAME)
+            try:
+                field_names = [item["name"] for item in parse_fields_text(fields_text)]
+            except Exception:
+                field_names = ["公司名称", "姓名/法人", "电话", "邮箱", "地址"]
+            _ensure_csv_header(csv_path, _build_record_headers(field_names, include_ocr_text))
+            paths["csv"] = csv_path
+
+        _write_json_file(
+            paths["last_run"],
+            {
+                "status": "ready",
+                "message": "采集目录已准备好。真正采集后会追加写入 records.csv。",
+                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "output_dir": output_dir,
+                "paths": paths,
+            },
+        )
+
+    return paths
 
 
 def save_record(
@@ -391,10 +531,7 @@ def save_record(
             paths["txt"] = txt_path
 
         if save_mode in ("csv", "both"):
-            headers = ["timestamp", "model", "source"]
-            if include_ocr_text:
-                headers.append("ocr_text")
-            headers.extend(field_names)
+            headers = _build_record_headers(field_names, include_ocr_text)
 
             row = {
                 "timestamp": dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -406,12 +543,11 @@ def save_record(
             for item in fields:
                 row[item["name"]] = item["value"]
 
-            is_new = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
-            encoding = "utf-8-sig" if is_new else "utf-8"
-            with open(csv_path, "a", encoding=encoding, newline="") as file:
+            archive_path = _ensure_csv_header(csv_path, headers)
+            if archive_path:
+                paths["archived_csv"] = archive_path
+            with open(csv_path, "a", encoding="utf-8", newline="") as file:
                 writer = csv.DictWriter(file, fieldnames=headers)
-                if is_new:
-                    writer.writeheader()
                 writer.writerow(row)
             paths["csv"] = csv_path
 
@@ -429,8 +565,7 @@ def save_error_record(
     output_dir = resolve_output_dir(output_dir)
     os.makedirs(output_dir, exist_ok=True)
     dt = datetime.fromtimestamp(timestamp)
-    prefix = _safe_prefix(file_prefix)
-    path = os.path.join(output_dir, f"{prefix}_{dt.strftime('%Y%m%d')}_errors.txt")
+    path = os.path.join(output_dir, ERRORS_TXT_NAME)
 
     with _WRITE_LOCK:
         lines = [
@@ -444,3 +579,50 @@ def save_error_record(
         with open(path, "a", encoding="utf-8") as file:
             file.write("\n".join(lines) + "\n")
     return path
+
+
+def save_sample_record(
+    output_dir: str,
+    file_prefix: str,
+    save_mode: str,
+    fields_text: str,
+    include_ocr_text: bool = True,
+) -> Dict[str, str]:
+    timestamp = datetime.now().timestamp()
+    sample_values = {
+        "公司名称": "示例科技有限公司",
+        "姓名/法人": "张三",
+        "电话": "13800138000",
+        "邮箱": "demo@example.com",
+        "地址": "上海市徐汇区示例路 100 号",
+    }
+    fields = []
+    for item in parse_fields_text(fields_text):
+        fields.append(
+            {
+                "name": item["name"],
+                "description": item["description"],
+                "value": sample_values.get(item["name"], f"测试{item['name']}"),
+            }
+        )
+    ocr_text = "\n".join([f"{item['name']}：{item['value']}" for item in fields])
+    paths = save_record(
+        output_dir,
+        file_prefix,
+        save_mode,
+        timestamp,
+        "测试写入",
+        "sample",
+        ocr_text,
+        fields,
+        include_ocr_text,
+    )
+    paths["last_run"] = write_last_run(
+        output_dir,
+        {
+            "status": "sample_saved",
+            "message": "测试样例已写入。真实采集会继续追加到 records.csv。",
+            "paths": paths,
+        },
+    )
+    return paths

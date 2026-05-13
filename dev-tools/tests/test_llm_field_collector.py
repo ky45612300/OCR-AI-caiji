@@ -16,10 +16,13 @@ from utils.llm_field_collector import (  # noqa: E402
     collect_fields,
     list_models,
     parse_fields_text,
+    prepare_output_dir,
     resolve_output_dir,
     save_error_record,
     save_record,
+    save_sample_record,
     test_connection,
+    write_last_run,
 )
 
 
@@ -29,7 +32,17 @@ class _FakeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/v1/models":
-            self._write_json({"data": [{"id": "model-a"}, {"id": "model-b"}]})
+            self._write_json(
+                {
+                    "data": [
+                        {"id": "text-embedding-3-large"},
+                        {"id": "model-a"},
+                        {"id": "tts-1"},
+                        {"id": "gpt-4o-mini"},
+                        {"id": "model-b"},
+                    ]
+                }
+            )
             return
         self.send_error(404)
 
@@ -87,12 +100,13 @@ class LlmFieldCollectorTests(unittest.TestCase):
 
     def test_list_models(self):
         info = list_models(self.base_url, "", 5)
-        self.assertEqual(info["models"], ["model-a", "model-b"])
+        self.assertEqual(info["models"], ["gpt-4o-mini", "model-a", "model-b"])
+        self.assertIn("text-embedding-3-large", info["all_models"])
 
     def test_test_connection(self):
         info = test_connection(self.base_url, "", 5, "")
         self.assertTrue(info["ok"])
-        self.assertEqual(info["model"], "model-a")
+        self.assertEqual(info["model"], "gpt-4o-mini")
         self.assertEqual(info["message"], "OK")
 
     def test_collect_fields(self):
@@ -126,6 +140,8 @@ class LlmFieldCollectorTests(unittest.TestCase):
             )
             txt_path = Path(paths["txt"])
             csv_path = Path(paths["csv"])
+            self.assertEqual(txt_path.name, "records.txt")
+            self.assertEqual(csv_path.name, "records.csv")
             self.assertTrue(txt_path.exists())
             self.assertTrue(csv_path.exists())
             self.assertIn("姓名: 张三", txt_path.read_text(encoding="utf-8"))
@@ -145,9 +161,44 @@ class LlmFieldCollectorTests(unittest.TestCase):
                 "模型返回不是 JSON",
                 "姓名 张三",
             )
+            self.assertEqual(Path(path).name, "errors.txt")
             text = Path(path).read_text(encoding="utf-8")
             self.assertIn("error: 模型返回不是 JSON", text)
             self.assertIn("ocr_text:", text)
+
+    def test_prepare_output_dir_creates_visible_files(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            paths = prepare_output_dir(
+                temp_dir,
+                "公司名称\n姓名/法人\n电话\n邮箱\n地址",
+                "both",
+                True,
+            )
+            self.assertTrue(Path(paths["csv"]).exists())
+            self.assertTrue(Path(paths["txt"]).exists())
+            self.assertTrue(Path(paths["last_run"]).exists())
+            self.assertEqual(Path(paths["csv"]).name, "records.csv")
+            self.assertIn("公司名称", Path(paths["csv"]).read_text(encoding="utf-8-sig"))
+
+    def test_write_last_run(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            path = write_last_run(temp_dir, {"status": "success", "message": "ok"})
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(payload["status"], "success")
+            self.assertEqual(Path(path).name, "last_run.json")
+
+    def test_save_sample_record(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            paths = save_sample_record(
+                temp_dir,
+                "collect",
+                "both",
+                "公司名称\n姓名/法人\n电话\n邮箱\n地址",
+                True,
+            )
+            self.assertTrue(Path(paths["csv"]).exists())
+            self.assertTrue(Path(paths["last_run"]).exists())
+            self.assertIn("示例科技有限公司", Path(paths["csv"]).read_text(encoding="utf-8-sig"))
 
 
 if __name__ == "__main__":

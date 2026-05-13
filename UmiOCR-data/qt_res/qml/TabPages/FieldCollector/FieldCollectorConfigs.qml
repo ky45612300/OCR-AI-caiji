@@ -77,6 +77,11 @@ Configs {
                         "onClicked": ()=>{ tabPageRef && tabPageRef.testConnection() },
                         "textColorKey": "yesColor",
                     },
+                    {
+                        "text": qsTr("测试保存"),
+                        "onClicked": ()=>{ tabPageRef && tabPageRef.saveSample() },
+                        "textColorKey": "specialTextColor",
+                    },
                 ],
             },
         },
@@ -110,8 +115,9 @@ Configs {
                 ],
             },
             "filePrefix": {
-                "title": qsTr("文件前缀"),
+                "title": qsTr("兼容前缀"),
                 "default": "field_collect",
+                "toolTip": qsTr("旧版兼容参数；当前主要输出固定为 records.csv / records.txt / errors.txt。"),
             },
             "includeOcrText": {
                 "title": qsTr("保存原始OCR文本"),
