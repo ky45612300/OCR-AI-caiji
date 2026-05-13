@@ -25,6 +25,7 @@ TabPage {
 
     function fetchModels() {
         serviceBusy = true
+        refreshOutputDir()
         statusText = qsTr("正在拉取模型列表...")
         const res = callPy("fetchModels", configsComp.getValueDict())
         if(!res.startsWith("[Success]")) {
@@ -135,6 +136,14 @@ TabPage {
 
     function refreshCurrentModel() {
         currentModel = configsComp.getValue("llm.model") || ""
+    }
+
+    function currentModelIndex() {
+        for(let i=0; i<latestModels.length; i++) {
+            if(latestModels[i] === currentModel)
+                return i
+        }
+        return latestModels.length > 0 ? 0 : -1
     }
 
     function selectedModel() {
@@ -424,13 +433,12 @@ TabPage {
                         }
 
                         Rectangle {
-                            visible: latestModels.length > 0
                             width: parent.width
                             color: theme.bgColor
                             border.width: 1
                             border.color: theme.coverColor2
                             radius: size_.btnRadius
-                            height: visible ? modelColumn.height + size_.spacing * 2 : 0
+                            height: modelColumn.height + size_.spacing * 2
 
                             Column {
                                 id: modelColumn
@@ -445,47 +453,153 @@ TabPage {
                                     color: theme.textColor
                                 }
                                 Text_ {
+                                    text: latestModels.length > 0 ?
+                                        qsTr("从下拉框中选择模型，再点击截图/粘贴/拖入图片开始采集。") :
+                                        qsTr("请先在设置页填写接口地址，并点击“拉取模型列表”。")
+                                    color: theme.subTextColor
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                ComboBox {
+                                    id: modelComboBox
+                                    width: modelColumn.width
+                                    height: size_.line * 1.35
+                                    enabled: latestModels.length > 0
+                                    model: latestModels
+                                    currentIndex: currentModelIndex()
+                                    onActivated: {
+                                        if(index >= 0 && index < latestModels.length)
+                                            collectorPage.selectModel(latestModels[index])
+                                    }
+
+                                    contentItem: Text {
+                                        text: modelComboBox.displayText || qsTr("未选择模型")
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: size_.smallSpacing
+                                        anchors.rightMargin: size_.smallSpacing
+                                        verticalAlignment: Text.AlignVCenter
+                                        font.pixelSize: size_.text
+                                        font.family: theme.fontFamily
+                                        color: theme.textColor
+                                        elide: Text.ElideMiddle
+                                    }
+                                    background: Rectangle {
+                                        color: theme.coverColor1
+                                        border.width: 1
+                                        border.color: modelComboBox.enabled ? theme.specialTextColor : theme.coverColor2
+                                        radius: size_.btnRadius
+                                    }
+                                    delegate: ItemDelegate {
+                                        width: modelComboBox.width
+                                        height: size_.line * 1.35
+                                        highlighted: modelComboBox.highlightedIndex === index
+                                        background: Rectangle {
+                                            color: highlighted ? theme.coverColor3 : theme.bgColor
+                                        }
+                                        contentItem: Text {
+                                            text: modelData
+                                            font.pixelSize: size_.text
+                                            font.family: theme.fontFamily
+                                            color: modelData === selectedModel() ? theme.specialTextColor : theme.textColor
+                                            font.bold: modelData === selectedModel()
+                                            verticalAlignment: Text.AlignVCenter
+                                            elide: Text.ElideMiddle
+                                        }
+                                    }
+                                }
+                                Text_ {
                                     text: qsTr("当前模型：%1").arg(selectedModel() || qsTr("未选择"))
                                     color: selectedModel() ? theme.specialTextColor : theme.noColor
                                     wrapMode: Text.WrapAnywhere
                                 }
-                                Column {
-                                    id: modelListColumn
+                                Row {
                                     width: modelColumn.width
-                                    height: childrenRect.height
+                                    height: size_.line * 1.3
                                     spacing: size_.smallSpacing
 
-                                    Repeater {
-                                        model: latestModels.length
-
-                                        Rectangle {
-                                            width: modelListColumn.width
-                                            height: size_.line * 1.25
-                                            radius: size_.btnRadius
-                                            color: selectedModel() === latestModels[index] ?
-                                                theme.specialTextColor : theme.coverColor1
-                                            border.width: selectedModel() === latestModels[index] ? 0 : 1
-                                            border.color: theme.coverColor2
-
-                                            Text_ {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: size_.smallSpacing
-                                                anchors.rightMargin: size_.smallSpacing
-                                                text: latestModels[index]
-                                                color: selectedModel() === latestModels[index] ?
-                                                    theme.bgColor : theme.textColor
-                                                font.bold: selectedModel() === latestModels[index]
-                                                verticalAlignment: Text.AlignVCenter
-                                                clip: true
-                                                elide: Text.ElideMiddle
-                                            }
-                                            MouseAreaBackgroud {
-                                                radius_: parent.radius
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: collectorPage.selectModel(latestModels[index])
-                                            }
-                                        }
+                                    Button_ {
+                                        width: size_.line * 4.5
+                                        height: parent.height
+                                        text_: qsTr("返回设置")
+                                        bgColor_: theme.coverColor1
+                                        textColor_: theme.textColor
+                                        onClicked: tabPanel.currentIndex = 0
                                     }
+                                    Button_ {
+                                        width: size_.line * 4.5
+                                        height: parent.height
+                                        text_: qsTr("截图采集")
+                                        bgColor_: theme.coverColor1
+                                        textColor_: theme.specialTextColor
+                                        onClicked: collectorPage.screenshot()
+                                    }
+                                    Button_ {
+                                        width: size_.line * 4.5
+                                        height: parent.height
+                                        text_: qsTr("粘贴采集")
+                                        bgColor_: theme.coverColor1
+                                        textColor_: theme.specialTextColor
+                                        onClicked: collectorPage.paste()
+                                    }
+                                    Button_ {
+                                        width: size_.line * 4.5
+                                        height: parent.height
+                                        text_: qsTr("打开目录")
+                                        bgColor_: theme.coverColor1
+                                        textColor_: theme.textColor
+                                        onClicked: collectorPage.openOutputDir()
+                                    }
+                                }
+                                Text_ {
+                                    text: qsTr("输出目录：%1").arg(currentOutputDir || qsTr("未解析"))
+                                    color: theme.subTextColor
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Text_ {
+                                    visible: latestModels.length > 0
+                                    text: qsTr("模型列表已整理为常用模型优先；如果下拉框里没有想要的模型，也可以返回设置页手动填写模型名。")
+                                    color: theme.subTextColor
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: parent.width
+                            color: theme.bgColor
+                            border.width: 1
+                            border.color: theme.coverColor2
+                            radius: size_.btnRadius
+                            height: latestModels.length > 0 ? recentModelColumn.height + size_.spacing * 2 : 0
+                            visible: latestModels.length > 0
+
+                            Column {
+                                id: recentModelColumn
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: size_.spacing
+                                spacing: size_.smallSpacing
+
+                                Text_ {
+                                    text: qsTr("已获取模型")
+                                    color: theme.textColor
+                                }
+                                Repeater {
+                                    model: Math.min(latestModels.length, 8)
+                                    Text_ {
+                                        width: recentModelColumn.width
+                                        text: latestModels[index]
+                                        color: latestModels[index] === selectedModel() ? theme.specialTextColor : theme.subTextColor
+                                        font.bold: latestModels[index] === selectedModel()
+                                        elide: Text.ElideMiddle
+                                        clip: true
+                                    }
+                                }
+                                Text_ {
+                                    visible: latestModels.length > 8
+                                    text: qsTr("还有 %1 个模型，请在上方下拉框中查看。").arg(latestModels.length - 8)
+                                    color: theme.subTextColor
                                 }
                             }
                         }
@@ -551,26 +665,6 @@ TabPage {
                                     color: theme.subTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }
-                            }
-                        }
-
-                        Text_ {
-                            text: qsTr("最近拉取的模型列表")
-                            color: theme.textColor
-                        }
-                        Rectangle {
-                            width: parent.width
-                            height: size_.line * 4
-                            color: theme.bgColor
-                            border.width: 1
-                            border.color: theme.coverColor2
-                            radius: size_.btnRadius
-
-                            TextEdit_ {
-                                anchors.fill: parent
-                                anchors.margins: size_.smallSpacing
-                                readOnly: true
-                                text: latestModels.length > 0 ? latestModels.join("\n") : qsTr("暂无")
                             }
                         }
 

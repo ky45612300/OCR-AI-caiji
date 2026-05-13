@@ -91,8 +91,36 @@ def list_models(base_url: str, api_key: str = "", timeout_sec: float = 30) -> Di
         model_id = item.get("id")
         if model_id:
             models.append(model_id)
-    models = sorted(set(models))
+    models = _sort_models_for_display(models)
     return {"models": models, "raw": payload}
+
+
+def _sort_models_for_display(models: List[str]) -> List[str]:
+    priority_words = [
+        "gpt-5",
+        "gpt-4",
+        "gpt",
+        "openai",
+        "claude",
+        "deepseek",
+        "qwen",
+        "gemini",
+        "grok",
+        "kimi",
+        "moonshot",
+        "glm",
+    ]
+
+    def sort_key(model: str):
+        text = model.lower()
+        priority = len(priority_words)
+        for index, word in enumerate(priority_words):
+            if word in text:
+                priority = index
+                break
+        return (priority, text)
+
+    return sorted(set(models), key=sort_key)
 
 
 def _get_message_content(payload: Dict) -> str:
