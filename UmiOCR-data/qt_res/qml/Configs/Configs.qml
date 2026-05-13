@@ -805,21 +805,23 @@ Item {
                 border.color: theme.coverColor2
                 radius: size_.btnRadius
 
-                Flickable {
-                    id: textAreaFlick
+                TextArea {
+                    id: textEdit
                     anchors.fill: parent
-                    anchors.margins: parent.border.width
-                    contentWidth: width
-                    contentHeight: Math.max(height, textEdit.paintedHeight + size_.smallSpacing * 2)
-                    clip: true
-
-                    TextEdit_ {
-                        id: textEdit
-                        width: textAreaFlick.width
-                        text: ""
-                        wrapMode: TextEdit.WrapAnywhere
-                        onTextChanged: rootTextarea.setTextValue(text)
-                    }
+                    anchors.margins: parent.border.width + size_.smallSpacing
+                    text: ""
+                    wrapMode: TextEdit.WrapAnywhere
+                    textFormat: TextEdit.PlainText
+                    activeFocusOnPress: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    color: theme.textColor
+                    selectedTextColor: theme.specialBgColor
+                    selectionColor: theme.specialTextColor
+                    font.pixelSize: size_.text
+                    font.family: theme.dataFontFamily
+                    background: null
+                    onTextChanged: rootTextarea.setTextValue(text)
                 }
             }
         }
