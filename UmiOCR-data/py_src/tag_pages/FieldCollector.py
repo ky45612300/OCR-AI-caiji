@@ -7,6 +7,7 @@ from ..image_controller.image_provider import PixmapProvider
 from ..mission.mission_ocr import MissionOCR
 from ..utils.llm_field_collector import (
     collect_fields,
+    collect_fields_by_rules,
     list_models,
     parse_fields_text,
     prepare_output_dir,
@@ -17,6 +18,7 @@ from ..utils.llm_field_collector import (
     test_connection,
     write_last_run,
 )
+from ..utils.ocr_text_cache import get_latest_ocr_text
 from ..utils.thread_pool import threadRun
 from ..ocr.output.tools import getDataText
 
@@ -85,6 +87,21 @@ class FieldCollector(Page):
         ]
         return self._start_collect(source_items, configDict)
 
+    def collectLatestScreenshotOcr(self, configDict):
+        latest = get_latest_ocr_text()
+        text = (latest.get("text") or "").strip()
+        if not text:
+            return "[Error] 暂无可读取的截图OCR文本。请先在“截图OCR”页完成一次识别。"
+        source_items = [
+            {
+                "source_type": "text",
+                "text": text,
+                "source_label": latest.get("source_label", "screenshot-ocr"),
+                "source_info": latest,
+            }
+        ]
+        return self._start_collect(source_items, configDict)
+
     def saveSample(self, configDict):
         threadRun(self._save_sample_task, dict(configDict))
         return "[Success]"
@@ -124,9 +141,10 @@ class FieldCollector(Page):
 
     def _validate_collect_config(self, configDict):
         llm_info = self._get_llm_info(configDict)
-        if not llm_info["base_url"]:
+        extract_mode = configDict.get("collect.extractMode", "rules_first")
+        if extract_mode == "llm_only" and not llm_info["base_url"]:
             raise ValueError("请先填写大模型接口地址。")
-        if not llm_info["model"]:
+        if extract_mode == "llm_only" and not llm_info["model"]:
             raise ValueError("请先填写模型名。")
         fields_text = (configDict.get("collect.fields") or "").strip()
         if not fields_text:
@@ -183,6 +201,7 @@ class FieldCollector(Page):
         file_prefix = configDict.get("collect.filePrefix", "")
         include_ocr_text = bool(configDict.get("collect.includeOcrText", True))
         fields_text = configDict.get("collect.fields", "")
+        extract_mode = configDict.get("collect.extractMode", "rules_first")
         output_info = prepare_output_dir(
             output_dir,
             fields_text,
@@ -220,15 +239,11 @@ class FieldCollector(Page):
                 payload["sourceLabel"] = source.get("source_label", "")
 
                 ocr_text = payload["ocr"]["text"]
-                collect_res = collect_fields(
-                    llm_info["base_url"],
-                    llm_info["api_key"],
-                    llm_info["model"],
+                collect_res = self._extract_fields(
+                    llm_info,
                     fields_text,
                     ocr_text,
-                    llm_info["timeout_sec"],
-                    llm_info["temperature"],
-                    llm_info["system_prompt"],
+                    extract_mode,
                 )
                 timestamp = text_info["timestamp"]
                 saved_paths = save_record(
@@ -246,7 +261,7 @@ class FieldCollector(Page):
                     resolved_output_dir,
                     {
                         "status": "success",
-                        "message": "采集完成，结果已追加到 records.csv。",
+                        "message": f"{collect_res['model']}完成，结果已追加到 records.csv。",
                         "index": index,
                         "total": total,
                         "success_count": success_count + 1,
@@ -261,7 +276,7 @@ class FieldCollector(Page):
                 payload["row"] = collect_res["row"]
                 payload["rawContent"] = collect_res["raw_content"]
                 payload["savedPaths"] = saved_paths
-                payload["message"] = "采集完成，已写入 records.csv。"
+                payload["message"] = f"{collect_res['model']}完成，已写入 records.csv。"
                 success_count += 1
                 last_message = payload["message"]
             except Exception as exc:
@@ -380,6 +395,32 @@ class FieldCollector(Page):
             summary = {"ok": False, "successCount": 0, "total": 1, "message": payload["message"]}
         self.callQmlInMain("onCollectResult", payload)
         self.callQmlInMain("onCollectBatchEnd", summary)
+
+    def _extract_fields(self, llm_info, fields_text, ocr_text, extract_mode):
+        extract_mode = extract_mode or "rules_first"
+        if extract_mode in ("rules_first", "rules_only"):
+            rule_res = collect_fields_by_rules(fields_text, ocr_text)
+            if (
+                extract_mode == "rules_only"
+                or rule_res.get("match_count", 0) > 0
+                or not (llm_info["base_url"] and llm_info["model"])
+            ):
+                return rule_res
+
+        if not llm_info["base_url"]:
+            raise ValueError("规则未提取到字段，请填写大模型接口地址后重试。")
+        if not llm_info["model"]:
+            raise ValueError("规则未提取到字段，请填写模型名后重试。")
+        return collect_fields(
+            llm_info["base_url"],
+            llm_info["api_key"],
+            llm_info["model"],
+            fields_text,
+            ocr_text,
+            llm_info["timeout_sec"],
+            llm_info["temperature"],
+            llm_info["system_prompt"],
+        )
 
     def _read_source_text(self, source, configDict):
         if source.get("source_type") == "text":

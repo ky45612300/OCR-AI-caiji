@@ -97,6 +97,16 @@ Configs {
                 "rows": 5,
                 "toolTip": qsTr("一行一个字段。可写成 字段名|说明，例如：日期|统一转成YYYY-MM-DD"),
             },
+            "extractMode": {
+                "title": qsTr("提取方式"),
+                "default": "rules_first",
+                "optionsList": [
+                    ["rules_first", qsTr("规则优先")],
+                    ["rules_only", qsTr("仅规则")],
+                    ["llm_only", qsTr("仅大模型")],
+                ],
+                "toolTip": qsTr("规则优先：先按公司/法人/电话/邮箱/地址等标签提取；规则没命中且已配置模型时，再调用大模型。"),
+            },
             "outputDir": {
                 "title": qsTr("输出目录"),
                 "type": "file",

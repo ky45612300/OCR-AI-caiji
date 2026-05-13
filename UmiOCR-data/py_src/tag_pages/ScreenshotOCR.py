@@ -9,6 +9,8 @@ from .page import Page  # 页基类
 from ..image_controller.image_provider import PixmapProvider  # 图片提供器
 from ..mission.mission_ocr import MissionOCR  # 任务管理器
 from ..event_bus.pubsub_service import PubSubService  # 发布/订阅管理器
+from ..ocr.output.tools import getDataText
+from ..utils.ocr_text_cache import set_latest_ocr_text
 
 # 只要触发了截图/粘贴/图片识图任务，并结束任务（无论是否成功），都发送 <<ScreenshotOcrEnd>> 事件。
 
@@ -104,6 +106,9 @@ class ScreenshotOCR(Page):
         # 通知qml更新UI
         imgID = msn.get("imgID", "")
         imgPath = msn.get("path", "")
+        if res["code"] == 100:
+            source_label = imgPath or imgID or "screenshot-ocr"
+            set_latest_ocr_text(getDataText(res["data"]), source_label, res)
         self.recentResult.append(res)  # 记录结果
         self.callQmlInMain("onOcrGet", res, imgID, imgPath)  # 在主线程中调用qml
 

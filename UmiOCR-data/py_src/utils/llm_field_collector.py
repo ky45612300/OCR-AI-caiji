@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import re
 import threading
 from datetime import datetime
 from typing import Dict, List, Tuple
@@ -13,6 +14,19 @@ RECORDS_CSV_NAME = "records.csv"
 ERRORS_TXT_NAME = "errors.txt"
 LAST_RUN_NAME = "last_run.json"
 MAX_MODEL_LIST_SIZE = 80
+
+
+PHONE_RE = re.compile(r"(?:(?:\+?86[-\s]?)?1[3-9]\d{9}|0\d{2,3}[-\s]?\d{7,8})")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+FIELD_ALIASES = {
+    "company": ["公司名称", "企业名称", "商户名称", "门店名称", "名称"],
+    "contact": ["法定代表人", "法人代表", "法人", "联系人", "姓名/法人", "姓名"],
+    "phone": ["电话", "电话号码", "联系电话", "手机号", "手机"],
+    "email": ["邮箱", "电子邮箱", "Email", "E-mail"],
+    "address": ["地址", "联系地址", "公司地址", "经营地址", "注册地址"],
+}
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -350,6 +364,184 @@ def collect_fields(
         "row": row,
         "raw_content": raw_content,
         "raw_response": completion,
+    }
+
+
+def _normalize_lines(text: str) -> List[str]:
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = []
+    for raw_line in normalized.split("\n"):
+        line = re.sub(r"\s+", " ", raw_line).strip(" \t　")
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _clean_value(value: str) -> str:
+    value = (value or "").strip(" \t　:：,，;；")
+    value = re.sub(r"\s*更多\d*\s*$", "", value)
+    value = re.sub(r"\s*(复制|查看|详情)\s*$", "", value)
+    return value.strip(" \t　:：,，;；")
+
+
+def _label_value(lines: List[str], labels: List[str]) -> str:
+    joined = "\n".join(lines)
+    for label in labels:
+        pattern = re.compile(rf"{re.escape(label)}\s*[:：]\s*([^\n]+)")
+        match = pattern.search(joined)
+        if match:
+            return _clean_value(match.group(1))
+    for line in lines:
+        for label in labels:
+            if line.startswith(label):
+                value = line[len(label) :]
+                value = value.lstrip(" \t　:：")
+                if value:
+                    return _clean_value(value)
+    return ""
+
+
+def _detect_company(lines: List[str]) -> str:
+    value = _label_value(lines, FIELD_ALIASES["company"])
+    if value:
+        return _clean_company(value)
+    company_words = [
+        "有限公司",
+        "股份有限公司",
+        "集团",
+        "公司",
+        "个体工商户",
+        "工作室",
+        "商行",
+        "经营部",
+        "服务部",
+        "门店",
+        "中心",
+        "厂",
+        "店",
+    ]
+    noise_words = ["法定代表人", "法人", "电话", "邮箱", "地址", "注册资本", "成立日期", "统一社会信用代码"]
+    for line in lines:
+        if any(word in line for word in noise_words):
+            continue
+        if any(word in line for word in company_words):
+            return _clean_company(line)
+    return ""
+
+
+def _clean_company(value: str) -> str:
+    value = _clean_value(value)
+    for suffix in ("小微企业", "微型企业", "存续", "在业", "开业", "正常", "更多"):
+        value = value.replace(suffix, "")
+    return _clean_value(value)
+
+
+def _detect_contact(lines: List[str]) -> str:
+    value = _label_value(lines, FIELD_ALIASES["contact"])
+    if not value:
+        return ""
+    value = re.split(r"\s+(?:电话|邮箱|地址|注册资本|成立日期|统一社会信用代码)\s*[:：]?", value, 1)[0]
+    return _clean_value(value)
+
+
+def _detect_phone(text: str, lines: List[str]) -> str:
+    for line in lines:
+        if any(label in line for label in FIELD_ALIASES["phone"]):
+            match = PHONE_RE.search(line)
+            if match:
+                return match.group(0)
+    match = PHONE_RE.search(text or "")
+    return match.group(0) if match else ""
+
+
+def _detect_email(text: str) -> str:
+    match = EMAIL_RE.search(text or "")
+    return match.group(0) if match else ""
+
+
+def _detect_address(lines: List[str]) -> str:
+    value = _label_value(lines, FIELD_ALIASES["address"])
+    if value:
+        return _clean_value(value)
+    address_words = [
+        "省",
+        "市",
+        "区",
+        "县",
+        "镇",
+        "乡",
+        "街道",
+        "路",
+        "街",
+        "号",
+        "栋",
+        "室",
+        "村",
+    ]
+    for line in lines:
+        if any(word in line for word in ["电话", "邮箱", "注册资本", "成立日期", "统一社会信用代码"]):
+            continue
+        if sum(1 for word in address_words if word in line) >= 2:
+            return _clean_value(line)
+    return ""
+
+
+def _field_kind(field_name: str) -> str:
+    name = (field_name or "").lower()
+    if any(word in field_name for word in ("公司", "企业", "商户", "门店")):
+        return "company"
+    if any(word in field_name for word in ("姓名", "法人", "联系人")):
+        return "contact"
+    if any(word in field_name for word in ("电话", "手机")):
+        return "phone"
+    if any(word in field_name for word in ("邮箱", "邮件")) or "mail" in name:
+        return "email"
+    if any(word in field_name for word in ("地址", "住址")):
+        return "address"
+    return "generic"
+
+
+def collect_fields_by_rules(fields_text: str, ocr_text: str) -> Dict:
+    fields = parse_fields_text(fields_text)
+    ocr_text = (ocr_text or "").strip()
+    if not ocr_text:
+        raise ValueError("OCR 文本为空，无法进行字段采集。")
+
+    lines = _normalize_lines(ocr_text)
+    detected = {
+        "company": _detect_company(lines),
+        "contact": _detect_contact(lines),
+        "phone": _detect_phone(ocr_text, lines),
+        "email": _detect_email(ocr_text),
+        "address": _detect_address(lines),
+    }
+    field_items = []
+    row = {}
+    match_count = 0
+    for field in fields:
+        kind = _field_kind(field["name"])
+        if kind == "generic":
+            value = _label_value(lines, [field["name"]])
+        else:
+            value = detected.get(kind, "")
+        if value:
+            match_count += 1
+        row[field["name"]] = value
+        field_items.append(
+            {
+                "name": field["name"],
+                "description": field["description"],
+                "value": value,
+            }
+        )
+    raw_content = json.dumps(row, ensure_ascii=False)
+    return {
+        "model": "规则提取",
+        "fields": field_items,
+        "row": row,
+        "raw_content": raw_content,
+        "raw_response": {"rule_match_count": match_count},
+        "match_count": match_count,
     }
 
 

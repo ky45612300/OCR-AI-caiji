@@ -54,6 +54,21 @@ TabPage {
         }
     }
 
+    function collectLatestScreenshotOcr() {
+        refreshOutputDir()
+        imageText.showTextBoxes([])
+        latestOcrText = ""
+        latestRawContent = ""
+        latestSavedPathsText = ""
+        latestFields = []
+        statusText = qsTr("正在读取截图OCR最近结果...")
+        const res = callPy("collectLatestScreenshotOcr", configsComp.getValueDict())
+        if(!res.startsWith("[Success]")) {
+            collecting = false
+            qmlapp.popup.message(qsTr("读取截图OCR失败"), res, "error")
+        }
+    }
+
     function openOutputDir() {
         const path = refreshOutputDir()
         if(path) {
@@ -471,6 +486,14 @@ TabPage {
                                         onClicked: collectorPage.saveSample()
                                     }
                                     Button_ {
+                                        width: size_.line * 5.4
+                                        height: parent.height
+                                        text_: qsTr("读取截图OCR")
+                                        bgColor_: theme.bgColor
+                                        textColor_: theme.specialTextColor
+                                        onClicked: collectorPage.collectLatestScreenshotOcr()
+                                    }
+                                    Button_ {
                                         width: size_.line * 4.5
                                         height: parent.height
                                         text_: qsTr("打开目录")
@@ -504,8 +527,8 @@ TabPage {
                                 }
                                 Text_ {
                                     text: latestModels.length > 0 ?
-                                        qsTr("点击下方模型卡片或下拉框选择模型，再截图、粘贴文本/图片或拖入图片开始采集。") :
-                                        qsTr("请先在设置页填写接口地址，并点击“拉取模型列表”。")
+                                        qsTr("可点击模型卡片选择模型；如果使用规则优先/仅规则，也可以直接读取截图OCR或粘贴文本采集。") :
+                                        qsTr("规则采集不需要模型；如需大模型兜底，请先在设置页填写接口地址并拉取模型列表。")
                                     color: theme.subTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }
@@ -590,6 +613,14 @@ TabPage {
                                         bgColor_: theme.coverColor1
                                         textColor_: theme.specialTextColor
                                         onClicked: collectorPage.paste()
+                                    }
+                                    Button_ {
+                                        width: size_.line * 5.4
+                                        height: parent.height
+                                        text_: qsTr("读取截图OCR")
+                                        bgColor_: theme.coverColor1
+                                        textColor_: theme.specialTextColor
+                                        onClicked: collectorPage.collectLatestScreenshotOcr()
                                     }
                                     Button_ {
                                         width: size_.line * 4.5
@@ -740,7 +771,7 @@ TabPage {
                                 }
                                 Text_ {
                                     visible: latestFields.length === 0
-                                    text: qsTr("暂无采集结果。请先选择模型，然后截图、粘贴文本/图片或拖入图片；也可点“测试保存”确认目录可写。")
+                                    text: qsTr("暂无采集结果。可先在“截图OCR”页识别，再点“读取截图OCR”；也可粘贴文本/图片或点“测试保存”确认目录可写。")
                                     color: theme.subTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }

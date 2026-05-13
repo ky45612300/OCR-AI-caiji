@@ -14,6 +14,7 @@ if str(PY_SRC) not in sys.path:
 
 from utils.llm_field_collector import (  # noqa: E402
     collect_fields,
+    collect_fields_by_rules,
     list_models,
     parse_fields_text,
     prepare_output_dir,
@@ -24,6 +25,7 @@ from utils.llm_field_collector import (  # noqa: E402
     test_connection,
     write_last_run,
 )
+from utils.ocr_text_cache import get_latest_ocr_text, set_latest_ocr_text  # noqa: E402
 
 
 class _FakeHandler(BaseHTTPRequestHandler):
@@ -125,6 +127,30 @@ class LlmFieldCollectorTests(unittest.TestCase):
             ["张三", "13800138000", "上海市徐汇区"],
         )
 
+    def test_collect_fields_by_rules(self):
+        text = "\n".join(
+            [
+                "湖南今龙信息技术有限公司小微企业",
+                "法定代表人：胡雄伟",
+                "存续",
+                "注册资本：500万元",
+                "电话：15773226622 更多1",
+                "邮箱：hello@example.com",
+                "地址：湖南市岳塘区荷塘乡滴水埠村高家组",
+                "成立日期：2016-09-21",
+            ]
+        )
+        res = collect_fields_by_rules(
+            "公司名称\n姓名/法人|联系人姓名或法定代表人\n电话\n邮箱\n地址",
+            text,
+        )
+        self.assertEqual(res["row"]["公司名称"], "湖南今龙信息技术有限公司")
+        self.assertEqual(res["row"]["姓名/法人"], "胡雄伟")
+        self.assertEqual(res["row"]["电话"], "15773226622")
+        self.assertEqual(res["row"]["邮箱"], "hello@example.com")
+        self.assertEqual(res["row"]["地址"], "湖南市岳塘区荷塘乡滴水埠村高家组")
+        self.assertEqual(res["match_count"], 5)
+
     def test_save_record(self):
         with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
             paths = save_record(
@@ -199,6 +225,12 @@ class LlmFieldCollectorTests(unittest.TestCase):
             self.assertTrue(Path(paths["csv"]).exists())
             self.assertTrue(Path(paths["last_run"]).exists())
             self.assertIn("示例科技有限公司", Path(paths["csv"]).read_text(encoding="utf-8-sig"))
+
+    def test_ocr_text_cache(self):
+        set_latest_ocr_text("公司名称：缓存测试有限公司", "screenshot-ocr", {"code": 100})
+        latest = get_latest_ocr_text()
+        self.assertEqual(latest["text"], "公司名称：缓存测试有限公司")
+        self.assertEqual(latest["source_label"], "screenshot-ocr")
 
 
 if __name__ == "__main__":
