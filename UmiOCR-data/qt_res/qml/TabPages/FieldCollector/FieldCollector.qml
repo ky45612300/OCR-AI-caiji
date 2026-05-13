@@ -21,6 +21,7 @@ TabPage {
     property var latestFields: []
     property var latestModels: []
     property string currentModel: ""
+    property string currentOutputDir: ""
 
     function fetchModels() {
         serviceBusy = true
@@ -43,13 +44,19 @@ TabPage {
     }
 
     function openOutputDir() {
-        const path = callPy("resolveOutputDir", configsComp.getValueDict())
+        const path = refreshOutputDir()
         if(path) {
             qmlapp.utilsConnector.startfile(path)
         }
     }
 
+    function refreshOutputDir() {
+        currentOutputDir = callPy("resolveOutputDir", configsComp.getValueDict()) || ""
+        return currentOutputDir
+    }
+
     function screenshot() {
+        refreshOutputDir()
         qmlapp.imageManager.screenshot(screenshotEnd)
     }
 
@@ -74,6 +81,7 @@ TabPage {
     }
 
     function paste() {
+        refreshOutputDir()
         const res = qmlapp.imageManager.getPaste()
         if(res.error) {
             qmlapp.popup.message(qsTr("获取剪贴板失败"), res.error, "error")
@@ -95,6 +103,7 @@ TabPage {
     }
 
     function ocrPaths(paths) {
+        refreshOutputDir()
         qmlapp.asynFilesLoader.run(paths, "image", false, onAddImages)
     }
 
@@ -145,11 +154,13 @@ TabPage {
     function onModelsFetched(payload) {
         serviceBusy = false
         applyModelList(payload.models)
-        statusText = payload.message
+        statusText = payload.ok ?
+            qsTr("%1 请选择模型，然后截图、粘贴或拖入图片开始采集。").arg(payload.message) :
+            payload.message
         if(payload.ok) {
             tabPanel.currentIndex = 1
             const extra = latestModels.length > 0 ?
-                qsTr("\n请在结果页的模型按钮中选择要使用的模型。") : ""
+                qsTr("\n请在结果页的模型列表中点击要使用的模型。") : ""
             qmlapp.popup.simple(qsTr("模型列表拉取完成"), payload.message + extra)
         }
         else {
@@ -169,6 +180,7 @@ TabPage {
 
     function onCollectBatchStart(total) {
         refreshCurrentModel()
+        refreshOutputDir()
         collecting = true
         statusText = qsTr("正在采集，共 %1 项...").arg(total)
         tabPanel.currentIndex = 1
@@ -191,6 +203,7 @@ TabPage {
         }
         latestFields = payload.fields || []
         latestRawContent = payload.rawContent || ""
+        currentOutputDir = payload.outputDir || currentOutputDir
         const pathTexts = []
         if(payload.savedPaths) {
             for(let key in payload.savedPaths) {
@@ -396,6 +409,12 @@ TabPage {
                                     wrapMode: Text.WrapAnywhere
                                 }
                                 Text_ {
+                                    visible: currentOutputDir !== ""
+                                    text: qsTr("输出目录：%1").arg(currentOutputDir)
+                                    color: theme.specialTextColor
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Text_ {
                                     visible: latestSavedPathsText !== ""
                                     text: latestSavedPathsText
                                     color: theme.specialTextColor
@@ -430,8 +449,8 @@ TabPage {
                                     color: selectedModel() ? theme.specialTextColor : theme.noColor
                                     wrapMode: Text.WrapAnywhere
                                 }
-                                Flow {
-                                    id: modelFlow
+                                Column {
+                                    id: modelListColumn
                                     width: modelColumn.width
                                     height: childrenRect.height
                                     spacing: size_.smallSpacing
@@ -439,17 +458,32 @@ TabPage {
                                     Repeater {
                                         model: latestModels.length
 
-                                        Button_ {
-                                            width: Math.min(modelFlow.width, size_.line * 8)
+                                        Rectangle {
+                                            width: modelListColumn.width
                                             height: size_.line * 1.25
-                                            text_: latestModels[index]
-                                            toolTip: latestModels[index]
-                                            bold_: selectedModel() === latestModels[index]
-                                            textColor_: selectedModel() === latestModels[index] ? theme.bgColor : theme.textColor
-                                            bgColor_: selectedModel() === latestModels[index] ? theme.specialTextColor : theme.coverColor1
-                                            borderWidth: selectedModel() === latestModels[index] ? 0 : 1
-                                            borderColor: theme.coverColor2
-                                            onClicked: collectorPage.selectModel(latestModels[index])
+                                            radius: size_.btnRadius
+                                            color: selectedModel() === latestModels[index] ?
+                                                theme.specialTextColor : theme.coverColor1
+                                            border.width: selectedModel() === latestModels[index] ? 0 : 1
+                                            border.color: theme.coverColor2
+
+                                            Text_ {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: size_.smallSpacing
+                                                anchors.rightMargin: size_.smallSpacing
+                                                text: latestModels[index]
+                                                color: selectedModel() === latestModels[index] ?
+                                                    theme.bgColor : theme.textColor
+                                                font.bold: selectedModel() === latestModels[index]
+                                                verticalAlignment: Text.AlignVCenter
+                                                clip: true
+                                                elide: Text.ElideMiddle
+                                            }
+                                            MouseAreaBackgroud {
+                                                radius_: parent.radius
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: collectorPage.selectModel(latestModels[index])
+                                            }
                                         }
                                     }
                                 }
@@ -513,8 +547,9 @@ TabPage {
                                 }
                                 Text_ {
                                     visible: latestFields.length === 0
-                                    text: qsTr("暂无采集结果")
+                                    text: qsTr("暂无采集结果。请先选择模型，然后在左侧截图、粘贴或拖入图片；仅设置采集字段不会生成文件。")
                                     color: theme.subTextColor
+                                    wrapMode: Text.WrapAnywhere
                                 }
                             }
                         }

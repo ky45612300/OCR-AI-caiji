@@ -3,7 +3,17 @@ import "../../Configs"
 
 Configs {
     property var tabPageRef: undefined
+    property string defaultFields: "公司名称\n姓名/法人|联系人姓名或法定代表人\n电话\n邮箱\n地址"
     category_: "FieldCollector"
+
+    Component.onCompleted: {
+        Qt.callLater(()=>{
+            const fields = (getValue("collect.fields") || "").trim()
+            if(fields === "" || fields === "姓名\n电话\n地址") {
+                setValue("collect.fields", defaultFields, true, true)
+            }
+        })
+    }
 
     configDict: {
         "ocr": qmlapp.globalConfigs.ocrManager.deploy(this, "ocr"),
@@ -78,7 +88,7 @@ Configs {
             "fields": {
                 "title": qsTr("采集字段"),
                 "type": "textarea",
-                "default": "姓名\n电话\n地址",
+                "default": defaultFields,
                 "rows": 5,
                 "toolTip": qsTr("一行一个字段。可写成 字段名|说明，例如：日期|统一转成YYYY-MM-DD"),
             },
