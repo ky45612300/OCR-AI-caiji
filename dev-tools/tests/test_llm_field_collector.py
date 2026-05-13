@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -26,6 +27,7 @@ from utils.llm_field_collector import (  # noqa: E402
     test_connection,
     write_last_run,
 )
+from utils.field_collector_auto import auto_collect_ocr_text  # noqa: E402
 from utils.ocr_text_cache import get_latest_ocr_text, set_latest_ocr_text  # noqa: E402
 
 
@@ -244,6 +246,49 @@ class LlmFieldCollectorTests(unittest.TestCase):
         latest = get_latest_ocr_text()
         self.assertEqual(latest["text"], "公司名称：缓存测试有限公司")
         self.assertEqual(latest["source_label"], "screenshot-ocr")
+
+    def test_auto_collect_ocr_text_reads_settings_and_writes_row(self):
+        old_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            output_dir = Path(temp_dir) / "out"
+            settings = Path(temp_dir) / ".settings"
+            settings.write_text(
+                "\n".join(
+                    [
+                        "[FieldCollector]",
+                        "collect.fields=\\x516c\\x53f8\\x540d\\x79f0\\n\\x59d3\\x540d/\\x6cd5\\x4eba\\n\\x7535\\x8bdd\\n\\x90ae\\x7bb1\\n\\x5730\\x5740",
+                        f"collect.outputDir={output_dir.as_posix()}",
+                        "collect.saveMode=csv",
+                        "collect.filePrefix=field_collect",
+                        "collect.includeOcrText=true",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            os.chdir(temp_dir)
+            try:
+                result = auto_collect_ocr_text(
+                    "\n".join(
+                        [
+                            "湖南今龙信息技术有限公司存续小微企业",
+                            "法定代表人：胡雄伟",
+                            "电话：15773226622 更多1",
+                            "地址：湘潭市岳塘区荷塘乡滴水埠村高家组",
+                        ]
+                    ),
+                    "screenshot-ocr",
+                )
+            finally:
+                os.chdir(old_cwd)
+            self.assertTrue(result["ok"])
+            csv_path = output_dir / "records.csv"
+            self.assertTrue(csv_path.exists())
+            rows = list(csv.DictReader(csv_path.read_text(encoding="utf-8-sig").splitlines()))
+            self.assertEqual(rows[0]["采集方式"], "规则")
+            self.assertEqual(rows[0]["公司名称"], "湖南今龙信息技术有限公司")
+            self.assertEqual(rows[0]["姓名/法人"], "胡雄伟")
+            self.assertEqual(rows[0]["电话"], '="15773226622"')
+            self.assertTrue((output_dir / "details.jsonl").exists())
 
 
 if __name__ == "__main__":
