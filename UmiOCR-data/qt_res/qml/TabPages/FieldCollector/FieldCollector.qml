@@ -46,6 +46,16 @@ TabPage {
         }
     }
 
+    function refineRules() {
+        serviceBusy = true
+        statusText = qsTr("正在让AI整理采集规则...")
+        const res = callPy("refineRules", configsComp.getValueDict())
+        if(!res.startsWith("[Success]")) {
+            serviceBusy = false
+            qmlapp.popup.message(qsTr("整理采集规则失败"), res, "error")
+        }
+    }
+
     function saveSample() {
         refreshOutputDir()
         statusText = qsTr("正在写入测试样例...")
@@ -74,7 +84,7 @@ TabPage {
     }
 
     function openOutputDir() {
-        const path = refreshOutputDir()
+        const path = refreshOutputDir().split("\n")[0].replace(/^.*?:\s*/, "")
         if(path) {
             qmlapp.utilsConnector.startfile(path)
         }
@@ -230,6 +240,19 @@ TabPage {
             qmlapp.popup.simple(qsTr("连通性测试成功"), payload.message)
         else
             qmlapp.popup.message(qsTr("连通性测试失败"), payload.message, "error")
+    }
+
+    function onRulesRefined(payload) {
+        serviceBusy = false
+        statusText = payload.message
+        if(payload.ok) {
+            configsComp.setValue("llm.systemPrompt", payload.rules || "", true, true)
+            latestRawContent = payload.rawContent || ""
+            qmlapp.popup.simple(qsTr("采集规则已整理"), payload.message)
+        }
+        else {
+            qmlapp.popup.message(qsTr("整理采集规则失败"), payload.message, "error")
+        }
     }
 
     function onCollectBatchStart(total) {
@@ -466,7 +489,7 @@ TabPage {
                                 }
                                 Text_ {
                                     visible: latestChannel !== ""
-                                    text: qsTr("采集方式：%1　模型/规则：%2").arg(latestChannel).arg(latestModel || qsTr("未记录"))
+                                    text: qsTr("最近通道：%1　模型/规则：%2").arg(latestChannel).arg(latestModel || qsTr("未记录"))
                                     color: theme.specialTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }
@@ -545,8 +568,8 @@ TabPage {
                                 }
                                 Text_ {
                                     text: latestModels.length > 0 ?
-                                        qsTr("可点击模型卡片选择模型；如果使用规则优先/仅规则，也可以直接读取截图OCR或粘贴文本采集。") :
-                                        qsTr("规则采集不需要模型；如需大模型兜底，请先在设置页填写接口地址并拉取模型列表。")
+                                        qsTr("可点击模型卡片选择模型；如果只开启规则采集，也可以直接读取截图OCR或粘贴文本采集。") :
+                                        qsTr("规则采集不需要模型；如需AI采集，请先在设置页填写接口地址并拉取模型列表。")
                                     color: theme.subTextColor
                                     wrapMode: Text.WrapAnywhere
                                 }

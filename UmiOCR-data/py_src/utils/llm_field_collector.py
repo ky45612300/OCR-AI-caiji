@@ -15,6 +15,11 @@ DETAILS_JSONL_NAME = "details.jsonl"
 ERRORS_TXT_NAME = "errors.txt"
 LAST_RUN_NAME = "last_run.json"
 MAX_MODEL_LIST_SIZE = 80
+RULE_CHANNEL = "规则"
+AI_CHANNEL = "AI"
+DEFAULT_BASE_OUTPUT_DIR = "./field_collector_output"
+RULE_OUTPUT_SUBDIR = "规则采集"
+AI_OUTPUT_SUBDIR = "AI采集"
 
 
 PHONE_RE = re.compile(r"(?:(?:\+?86[-\s]?)?1[3-9]\d{9}|0\d{2,3}[-\s]?\d{7,8})")
@@ -23,11 +28,131 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 FIELD_ALIASES = {
     "company": ["公司名称", "企业名称", "商户名称", "门店名称", "名称"],
-    "contact": ["法定代表人", "法人代表", "法人", "联系人", "姓名/法人", "姓名"],
+    "contact": ["法定代表人", "法人代表", "法人", "负责人", "经营者", "联系人", "姓名/法人", "姓名"],
     "phone": ["电话", "电话号码", "联系电话", "手机号", "手机"],
     "email": ["邮箱", "电子邮箱", "Email", "E-mail"],
     "address": ["地址", "联系地址", "公司地址", "经营地址", "注册地址"],
 }
+
+FIELD_KIND_NAMES = {
+    "company": "公司名称",
+    "contact": "姓名/法人",
+    "phone": "电话",
+    "email": "邮箱",
+    "address": "地址",
+}
+
+DEFAULT_FIELD_TRUNCATE_WORDS = {
+    "company": ["小微企业", "微型企业", "存续", "在业", "开业", "正常", "经营异常"],
+    "contact": ["电话", "邮箱", "地址", "注册资本", "成立日期", "统一社会信用代码"],
+    "address": ["风险扫描", "自身风险", "关联风险", "统一社会信用代码"],
+}
+
+DEFAULT_FIELD_REMOVE_WORDS = {
+    "company": ["小微企业", "微型企业", "存续", "在业", "开业", "正常", "经营异常", "更多"],
+    "address": ["风险扫描", "自身风险", "关联风险"],
+    "generic": ["复制", "查看", "详情"],
+}
+
+RULE_SECTION_ALIASES = {
+    "aliases": ["字段别名", "别名", "标签别名", "字段标签"],
+    "remove": ["字段清洗", "清洗规则", "去除词", "删除词", "清理词"],
+    "truncate": ["截断关键词", "截断词", "截止词", "停止词", "遇到以下词截断"],
+}
+
+
+def config_bool(value, default=False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_enabled_collect_channels(config: Dict) -> List[str]:
+    has_new_switches = (
+        "collect.enableRules" in config
+        or "collect.enableAI" in config
+    )
+    if has_new_switches:
+        rules_enabled = config_bool(config.get("collect.enableRules"), True)
+        ai_enabled = config_bool(config.get("collect.enableAI"), False)
+    else:
+        extract_mode = (config.get("collect.extractMode") or "rules_first").strip()
+        rules_enabled = extract_mode != "llm_only"
+        ai_enabled = extract_mode == "llm_only"
+
+    channels = []
+    if rules_enabled:
+        channels.append(RULE_CHANNEL)
+    if ai_enabled:
+        channels.append(AI_CHANNEL)
+    return channels
+
+
+def _same_config_path(left: str, right: str) -> bool:
+    left = (left or "").strip().replace("\\", "/").rstrip("/")
+    right = (right or "").strip().replace("\\", "/").rstrip("/")
+    return left.lower() == right.lower()
+
+
+def _same_resolved_output_dir(left: str, right: str) -> bool:
+    try:
+        return _same_config_path(resolve_output_dir(left), resolve_output_dir(right))
+    except Exception:
+        return _same_config_path(left, right)
+
+
+def _strip_channel_subdir(path: str) -> str:
+    output_dir = resolve_output_dir(path)
+    if os.path.basename(output_dir) in (RULE_OUTPUT_SUBDIR, AI_OUTPUT_SUBDIR):
+        return os.path.dirname(output_dir)
+    return output_dir
+
+
+def _channel_candidate_output_dir(config: Dict, channel: str) -> str:
+    base_dir = (
+        config.get("collect.outputDir")
+        or config.get("collect.baseOutputDir")
+        or DEFAULT_BASE_OUTPUT_DIR
+    )
+    base_dir = _strip_channel_subdir(base_dir)
+    if channel == AI_CHANNEL:
+        configured = config.get("collect.aiOutputDir") or ""
+        sub_dir = AI_OUTPUT_SUBDIR
+    else:
+        configured = config.get("collect.rulesOutputDir") or ""
+        sub_dir = RULE_OUTPUT_SUBDIR
+
+    default_channel_dir = f"{DEFAULT_BASE_OUTPUT_DIR}/{sub_dir}"
+    if configured and not _same_config_path(configured, default_channel_dir):
+        return configured.strip()
+    return os.path.join(base_dir, sub_dir)
+
+
+def _shared_channel_root(config: Dict) -> str:
+    channels = get_enabled_collect_channels(config)
+    if RULE_CHANNEL not in channels or AI_CHANNEL not in channels:
+        return ""
+    rules_dir = _channel_candidate_output_dir(config, RULE_CHANNEL)
+    ai_dir = _channel_candidate_output_dir(config, AI_CHANNEL)
+    rules_root = _strip_channel_subdir(rules_dir)
+    ai_root = _strip_channel_subdir(ai_dir)
+    if _same_resolved_output_dir(rules_root, ai_root):
+        return rules_root
+    return ""
+
+
+def get_channel_output_dir(config: Dict, channel: str) -> str:
+    if channel == AI_CHANNEL:
+        sub_dir = AI_OUTPUT_SUBDIR
+    else:
+        sub_dir = RULE_OUTPUT_SUBDIR
+
+    shared_root = _shared_channel_root(config)
+    if shared_root:
+        return os.path.join(shared_root, sub_dir)
+    return _channel_candidate_output_dir(config, channel)
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -62,6 +187,115 @@ def parse_fields_text(fields_text: str) -> List[Dict[str, str]]:
     if not fields:
         raise ValueError("请至少填写一个采集字段。")
     return fields
+
+
+def _split_rule_words(value: str) -> List[str]:
+    words = []
+    for part in re.split(r"[,，、;；|/\n]+", value or ""):
+        word = part.strip(" \t　-:：")
+        if word:
+            words.append(word)
+    return words
+
+
+def _field_key_from_text(text: str) -> str:
+    text = (text or "").strip()
+    for kind, display in FIELD_KIND_NAMES.items():
+        if text == kind or text == display:
+            return kind
+    if any(word in text for word in ("公司", "企业", "商户", "门店", "名称")):
+        return "company"
+    if any(word in text for word in ("姓名", "法人", "负责人", "经营者", "联系人")):
+        return "contact"
+    if any(word in text for word in ("电话", "手机")):
+        return "phone"
+    if any(word in text for word in ("邮箱", "邮件")) or "mail" in text.lower():
+        return "email"
+    if any(word in text for word in ("地址", "住址")):
+        return "address"
+    return text
+
+
+def _detect_rule_section(line: str) -> str:
+    normalized = line.strip(" \t　#-[]【】")
+    normalized = normalized.rstrip(":：")
+    for section, aliases in RULE_SECTION_ALIASES.items():
+        if any(alias in normalized for alias in aliases):
+            return section
+    return ""
+
+
+def parse_rule_prompt(rule_prompt: str) -> Dict:
+    rules = {
+        "aliases": {},
+        "remove": {},
+        "truncate": {},
+        "raw": (rule_prompt or "").strip(),
+    }
+    current_section = ""
+    for raw_line in (rule_prompt or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        section = _detect_rule_section(line)
+        if section:
+            current_section = section
+            continue
+        if not current_section:
+            continue
+        cleaned = line.lstrip("-*• 　")
+        if not cleaned:
+            continue
+        match = re.match(r"([^:：=|]+)\s*[:：=|]\s*(.+)$", cleaned)
+        if not match:
+            continue
+        field_key = _field_key_from_text(match.group(1))
+        words = _split_rule_words(match.group(2))
+        if not words:
+            continue
+        rules[current_section].setdefault(field_key, [])
+        for word in words:
+            if word not in rules[current_section][field_key]:
+                rules[current_section][field_key].append(word)
+    return rules
+
+
+def _extend_unique(base: List[str], extra: List[str]) -> List[str]:
+    result = list(base or [])
+    for item in extra or []:
+        if item and item not in result:
+            result.append(item)
+    return result
+
+
+def _rules_for_kind(rules: Dict, section: str, kind: str) -> List[str]:
+    values = []
+    section_rules = (rules or {}).get(section, {})
+    values.extend(section_rules.get(kind, []))
+    values.extend(section_rules.get(FIELD_KIND_NAMES.get(kind, ""), []))
+    values.extend(section_rules.get("generic", []))
+    return values
+
+
+def normalize_rule_prompt(rule_prompt: str) -> str:
+    parsed = parse_rule_prompt(rule_prompt)
+    raw = parsed.get("raw", "")
+    if not raw:
+        return ""
+    sections = []
+    for section, title in (
+        ("aliases", "字段别名"),
+        ("truncate", "截断关键词"),
+        ("remove", "字段清洗"),
+    ):
+        lines = []
+        for kind, display in FIELD_KIND_NAMES.items():
+            words = parsed.get(section, {}).get(kind, [])
+            if words:
+                lines.append(f"- {display}: {'、'.join(words)}")
+        if lines:
+            sections.append(title + ":\n" + "\n".join(lines))
+    return "\n\n".join(sections) if sections else raw
 
 
 def _build_headers(api_key: str) -> Dict[str, str]:
@@ -369,6 +603,60 @@ def collect_fields(
     }
 
 
+def refine_rule_prompt(
+    base_url: str,
+    api_key: str,
+    model: str,
+    fields_text: str,
+    user_rule_text: str,
+    timeout_sec: float = 30,
+    temperature: float = 0,
+) -> Dict:
+    fields = parse_fields_text(fields_text)
+    user_rule_text = (user_rule_text or "").strip()
+    if not user_rule_text:
+        raise ValueError("请先在采集规则框里输入要求。")
+    fields_desc = "\n".join([f"- {item['name']}" for item in fields])
+    system_prompt = (
+        "你是一个信息抽取规则整理助手。"
+        "请把用户的自然语言要求整理成稳定、可执行的采集规则。"
+        "只输出纯文本，不要 Markdown 代码块，不要解释。"
+        "输出必须包含以下三类标题，没内容的类别可以省略：字段别名、截断关键词、字段清洗。"
+        "每条规则格式固定为：- 字段名: 词1、词2、词3。"
+        "字段名只能使用用户提供的字段列表。"
+    )
+    user_prompt = (
+        "字段列表：\n"
+        f"{fields_desc}\n\n"
+        "用户输入的采集要求：\n"
+        f"{user_rule_text}\n\n"
+        "请整理成示例格式：\n"
+        "字段别名:\n"
+        "- 姓名/法人: 法定代表人、负责人、经营者\n"
+        "截断关键词:\n"
+        "- 地址: 风险扫描、统一社会信用代码\n"
+        "字段清洗:\n"
+        "- 公司名称: 小微企业、经营异常\n"
+    )
+    completion = _chat_completion(
+        base_url,
+        api_key,
+        model,
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        timeout_sec,
+        temperature,
+    )
+    raw_content = _get_message_content(completion).strip()
+    return {
+        "rules": normalize_rule_prompt(raw_content),
+        "raw_content": raw_content,
+        "raw_response": completion,
+    }
+
+
 def _normalize_lines(text: str) -> List[str]:
     normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     lines = []
@@ -379,34 +667,54 @@ def _normalize_lines(text: str) -> List[str]:
     return lines
 
 
-def _clean_value(value: str) -> str:
+def _clean_value(value: str, remove_words: List[str] = None, truncate_words: List[str] = None) -> str:
     value = (value or "").strip(" \t　:：,，;；")
+    for word in truncate_words or []:
+        if word and word in value:
+            value = value.split(word, 1)[0]
+    for word in remove_words or []:
+        if word:
+            value = value.replace(word, "")
     value = re.sub(r"\s*更多\d*\s*$", "", value)
     value = re.sub(r"\s*(复制|查看|详情)\s*$", "", value)
     return value.strip(" \t　:：,，;；")
 
 
-def _label_value(lines: List[str], labels: List[str]) -> str:
+def _label_value(
+    lines: List[str],
+    labels: List[str],
+    remove_words: List[str] = None,
+    truncate_words: List[str] = None,
+) -> str:
     joined = "\n".join(lines)
     for label in labels:
         pattern = re.compile(rf"{re.escape(label)}\s*[:：]\s*([^\n]+)")
         match = pattern.search(joined)
         if match:
-            return _clean_value(match.group(1))
+            return _clean_value(match.group(1), remove_words, truncate_words)
     for line in lines:
         for label in labels:
             if line.startswith(label):
                 value = line[len(label) :]
                 value = value.lstrip(" \t　:：")
                 if value:
-                    return _clean_value(value)
+                    return _clean_value(value, remove_words, truncate_words)
     return ""
 
 
-def _detect_company(lines: List[str]) -> str:
-    value = _label_value(lines, FIELD_ALIASES["company"])
+def _detect_company(lines: List[str], rules: Dict = None) -> str:
+    aliases = _extend_unique(FIELD_ALIASES["company"], _rules_for_kind(rules, "aliases", "company"))
+    remove_words = _extend_unique(
+        DEFAULT_FIELD_REMOVE_WORDS["company"],
+        _rules_for_kind(rules, "remove", "company"),
+    )
+    truncate_words = _extend_unique(
+        DEFAULT_FIELD_TRUNCATE_WORDS["company"],
+        _rules_for_kind(rules, "truncate", "company"),
+    )
+    value = _label_value(lines, aliases, remove_words, truncate_words)
     if value:
-        return _clean_company(value)
+        return _clean_company(value, rules)
     company_words = [
         "有限公司",
         "股份有限公司",
@@ -427,23 +735,34 @@ def _detect_company(lines: List[str]) -> str:
         if any(word in line for word in noise_words):
             continue
         if any(word in line for word in company_words):
-            return _clean_company(line)
+            return _clean_company(line, rules)
     return ""
 
 
-def _clean_company(value: str) -> str:
-    value = _clean_value(value)
-    for suffix in ("小微企业", "微型企业", "存续", "在业", "开业", "正常", "更多"):
-        value = value.replace(suffix, "")
-    return _clean_value(value)
+def _clean_company(value: str, rules: Dict = None) -> str:
+    remove_words = _extend_unique(
+        DEFAULT_FIELD_REMOVE_WORDS["company"],
+        _rules_for_kind(rules, "remove", "company"),
+    )
+    truncate_words = _extend_unique(
+        DEFAULT_FIELD_TRUNCATE_WORDS["company"],
+        _rules_for_kind(rules, "truncate", "company"),
+    )
+    return _clean_value(value, remove_words, truncate_words)
 
 
-def _detect_contact(lines: List[str]) -> str:
-    value = _label_value(lines, FIELD_ALIASES["contact"])
+def _detect_contact(lines: List[str], rules: Dict = None) -> str:
+    aliases = _extend_unique(FIELD_ALIASES["contact"], _rules_for_kind(rules, "aliases", "contact"))
+    value = _label_value(
+        lines,
+        aliases,
+        _rules_for_kind(rules, "remove", "contact"),
+        _extend_unique(DEFAULT_FIELD_TRUNCATE_WORDS["contact"], _rules_for_kind(rules, "truncate", "contact")),
+    )
     if not value:
         return ""
     value = re.split(r"\s+(?:电话|邮箱|地址|注册资本|成立日期|统一社会信用代码)\s*[:：]?", value, 1)[0]
-    return _clean_value(value)
+    return _clean_value(value, _rules_for_kind(rules, "remove", "contact"))
 
 
 def _detect_phone(text: str, lines: List[str]) -> str:
@@ -461,10 +780,19 @@ def _detect_email(text: str) -> str:
     return match.group(0) if match else ""
 
 
-def _detect_address(lines: List[str]) -> str:
-    value = _label_value(lines, FIELD_ALIASES["address"])
+def _detect_address(lines: List[str], rules: Dict = None) -> str:
+    aliases = _extend_unique(FIELD_ALIASES["address"], _rules_for_kind(rules, "aliases", "address"))
+    remove_words = _extend_unique(
+        DEFAULT_FIELD_REMOVE_WORDS["address"],
+        _rules_for_kind(rules, "remove", "address"),
+    )
+    truncate_words = _extend_unique(
+        DEFAULT_FIELD_TRUNCATE_WORDS["address"],
+        _rules_for_kind(rules, "truncate", "address"),
+    )
+    value = _label_value(lines, aliases, remove_words, truncate_words)
     if value:
-        return _clean_value(value)
+        return _clean_value(value, remove_words, truncate_words)
     address_words = [
         "省",
         "市",
@@ -484,7 +812,7 @@ def _detect_address(lines: List[str]) -> str:
         if any(word in line for word in ["电话", "邮箱", "注册资本", "成立日期", "统一社会信用代码"]):
             continue
         if sum(1 for word in address_words if word in line) >= 2:
-            return _clean_value(line)
+            return _clean_value(line, remove_words, truncate_words)
     return ""
 
 
@@ -503,19 +831,20 @@ def _field_kind(field_name: str) -> str:
     return "generic"
 
 
-def collect_fields_by_rules(fields_text: str, ocr_text: str) -> Dict:
+def collect_fields_by_rules(fields_text: str, ocr_text: str, rule_prompt: str = "") -> Dict:
     fields = parse_fields_text(fields_text)
     ocr_text = (ocr_text or "").strip()
     if not ocr_text:
         raise ValueError("OCR 文本为空，无法进行字段采集。")
 
+    custom_rules = parse_rule_prompt(rule_prompt)
     lines = _normalize_lines(ocr_text)
     detected = {
-        "company": _detect_company(lines),
-        "contact": _detect_contact(lines),
+        "company": _detect_company(lines, custom_rules),
+        "contact": _detect_contact(lines, custom_rules),
         "phone": _detect_phone(ocr_text, lines),
         "email": _detect_email(ocr_text),
-        "address": _detect_address(lines),
+        "address": _detect_address(lines, custom_rules),
     }
     field_items = []
     row = {}
@@ -523,7 +852,12 @@ def collect_fields_by_rules(fields_text: str, ocr_text: str) -> Dict:
     for field in fields:
         kind = _field_kind(field["name"])
         if kind == "generic":
-            value = _label_value(lines, [field["name"]])
+            value = _label_value(
+                lines,
+                [field["name"]],
+                _rules_for_kind(custom_rules, "remove", kind),
+                _rules_for_kind(custom_rules, "truncate", kind),
+            )
         else:
             value = detected.get(kind, "")
         if value:
@@ -543,7 +877,14 @@ def collect_fields_by_rules(fields_text: str, ocr_text: str) -> Dict:
         "fields": field_items,
         "row": row,
         "raw_content": raw_content,
-        "raw_response": {"rule_match_count": match_count},
+        "raw_response": {
+            "rule_match_count": match_count,
+            "applied_rules": {
+                "aliases": custom_rules.get("aliases", {}),
+                "remove": custom_rules.get("remove", {}),
+                "truncate": custom_rules.get("truncate", {}),
+            },
+        },
         "match_count": match_count,
     }
 
@@ -559,6 +900,120 @@ def resolve_output_dir(output_dir: str) -> str:
                 if raw_dir[2] == ":":
                     raw_dir = raw_dir[1:]
     return os.path.abspath(os.path.expanduser(raw_dir))
+
+
+def _unique_legacy_path(output_dir: str, filename: str) -> str:
+    name, ext = os.path.splitext(filename)
+    dt = datetime.now().strftime("%Y%m%d_%H%M%S")
+    candidate = os.path.join(output_dir, f"{name}_legacy_{dt}{ext}")
+    index = 1
+    while os.path.exists(candidate):
+        candidate = os.path.join(output_dir, f"{name}_legacy_{dt}_{index}{ext}")
+        index += 1
+    return candidate
+
+
+def _merge_text_file(src_path: str, dst_path: str) -> str:
+    if not os.path.exists(src_path) or os.path.getsize(src_path) == 0:
+        if os.path.exists(src_path):
+            os.remove(src_path)
+        return ""
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    if not os.path.exists(dst_path) or os.path.getsize(dst_path) == 0:
+        os.replace(src_path, dst_path)
+        return dst_path
+    with open(src_path, "r", encoding="utf-8", errors="replace") as src_file:
+        content = src_file.read()
+    if content:
+        with open(dst_path, "a", encoding="utf-8") as dst_file:
+            dst_file.write("\n")
+            dst_file.write(content)
+    os.remove(src_path)
+    return dst_path
+
+
+def _merge_csv_file(src_path: str, dst_path: str) -> str:
+    if not os.path.exists(src_path) or os.path.getsize(src_path) == 0:
+        if os.path.exists(src_path):
+            os.remove(src_path)
+        return ""
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    if not os.path.exists(dst_path) or os.path.getsize(dst_path) == 0:
+        os.replace(src_path, dst_path)
+        return dst_path
+
+    src_header = _read_csv_header(src_path)
+    dst_header = _read_csv_header(dst_path)
+    if src_header and src_header == dst_header:
+        with open(src_path, "r", encoding="utf-8-sig", newline="") as src_file:
+            rows = list(csv.DictReader(src_file))
+        with open(dst_path, "a", encoding="utf-8", newline="") as dst_file:
+            writer = csv.DictWriter(dst_file, fieldnames=dst_header)
+            for row in rows:
+                writer.writerow({key: row.get(key, "") for key in dst_header})
+        os.remove(src_path)
+        return dst_path
+
+    archive_path = _unique_legacy_path(os.path.dirname(dst_path), RECORDS_CSV_NAME)
+    os.replace(src_path, archive_path)
+    return archive_path
+
+
+def migrate_legacy_output_into_rule_dir(config: Dict) -> Dict[str, str]:
+    if RULE_CHANNEL not in get_enabled_collect_channels(config):
+        return {}
+    legacy_raw_dir = (
+        config.get("collect.outputDir")
+        or config.get("collect.baseOutputDir")
+        or ""
+    )
+    if not legacy_raw_dir:
+        return {}
+    legacy_dir = resolve_output_dir(legacy_raw_dir)
+    if os.path.basename(legacy_dir) in (RULE_OUTPUT_SUBDIR, AI_OUTPUT_SUBDIR):
+        return {}
+    if not os.path.isdir(legacy_dir):
+        return {}
+
+    rule_dir = resolve_output_dir(get_channel_output_dir(config, RULE_CHANNEL))
+    if _same_config_path(legacy_dir, rule_dir):
+        return {}
+
+    legacy_files = {
+        RECORDS_CSV_NAME: os.path.join(legacy_dir, RECORDS_CSV_NAME),
+        RECORDS_TXT_NAME: os.path.join(legacy_dir, RECORDS_TXT_NAME),
+        DETAILS_JSONL_NAME: os.path.join(legacy_dir, DETAILS_JSONL_NAME),
+        ERRORS_TXT_NAME: os.path.join(legacy_dir, ERRORS_TXT_NAME),
+        LAST_RUN_NAME: os.path.join(legacy_dir, LAST_RUN_NAME),
+    }
+    if not any(os.path.exists(path) for path in legacy_files.values()):
+        return {}
+
+    os.makedirs(rule_dir, exist_ok=True)
+    migrated = {}
+    with _WRITE_LOCK:
+        csv_dst = os.path.join(rule_dir, RECORDS_CSV_NAME)
+        txt_dst = os.path.join(rule_dir, RECORDS_TXT_NAME)
+        details_dst = os.path.join(rule_dir, DETAILS_JSONL_NAME)
+        errors_dst = os.path.join(rule_dir, ERRORS_TXT_NAME)
+        last_run_dst = _unique_legacy_path(rule_dir, LAST_RUN_NAME)
+
+        csv_result = _merge_csv_file(legacy_files[RECORDS_CSV_NAME], csv_dst)
+        if csv_result:
+            migrated["csv"] = csv_result
+        txt_result = _merge_text_file(legacy_files[RECORDS_TXT_NAME], txt_dst)
+        if txt_result:
+            migrated["txt"] = txt_result
+        details_result = _merge_text_file(legacy_files[DETAILS_JSONL_NAME], details_dst)
+        if details_result:
+            migrated["details"] = details_result
+        errors_result = _merge_text_file(legacy_files[ERRORS_TXT_NAME], errors_dst)
+        if errors_result:
+            migrated["errors"] = errors_result
+        if os.path.exists(legacy_files[LAST_RUN_NAME]):
+            os.replace(legacy_files[LAST_RUN_NAME], last_run_dst)
+            migrated["last_run"] = last_run_dst
+    return migrated
 
 
 def _safe_prefix(prefix: str) -> str:
@@ -635,10 +1090,7 @@ def _ensure_csv_header(path: str, headers: List[str]) -> str:
 
 
 def _build_record_headers(field_names: List[str], include_ocr_text: bool) -> List[str]:
-    headers = ["采集时间", "采集方式"]
-    headers.extend(field_names)
-    headers.extend(["模型", "来源"])
-    return headers
+    return list(field_names)
 
 
 def _record_channel(model: str, channel: str = "") -> str:
@@ -759,13 +1211,7 @@ def save_record(
 
         if save_mode in ("csv", "both"):
             headers = _build_record_headers(field_names, include_ocr_text)
-
-            row = {
-                "采集时间": dt.strftime("%Y-%m-%d %H:%M:%S"),
-                "采集方式": channel,
-                "模型": model,
-                "来源": _flatten_cell(source_label),
-            }
+            row = {}
             for item in fields:
                 row[item["name"]] = _format_field_cell(item["name"], item["value"])
 
@@ -825,6 +1271,8 @@ def save_sample_record(
     save_mode: str,
     fields_text: str,
     include_ocr_text: bool = True,
+    channel: str = "测试",
+    model: str = "测试写入",
 ) -> Dict[str, str]:
     timestamp = datetime.now().timestamp()
     sample_values = {
@@ -849,18 +1297,18 @@ def save_sample_record(
         file_prefix,
         save_mode,
         timestamp,
-        "测试写入",
+        model,
         "sample",
         ocr_text,
         fields,
         include_ocr_text,
-        "测试",
+        channel,
     )
     paths["details"] = save_detail_record(
         output_dir,
         {
-            "channel": "测试",
-            "model": "测试写入",
+            "channel": channel,
+            "model": model,
             "source": "sample",
             "ocr_text": ocr_text,
             "fields": fields,

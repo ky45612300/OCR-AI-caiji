@@ -15,11 +15,18 @@ if str(PY_SRC) not in sys.path:
     sys.path.insert(0, str(PY_SRC))
 
 from utils.llm_field_collector import (  # noqa: E402
+    AI_CHANNEL,
+    RULE_CHANNEL,
     collect_fields,
     collect_fields_by_rules,
+    get_channel_output_dir,
+    get_enabled_collect_channels,
     list_models,
+    migrate_legacy_output_into_rule_dir,
     parse_fields_text,
+    parse_rule_prompt,
     prepare_output_dir,
+    refine_rule_prompt,
     resolve_output_dir,
     save_error_record,
     save_record,
@@ -154,6 +161,48 @@ class LlmFieldCollectorTests(unittest.TestCase):
         self.assertEqual(res["row"]["地址"], "湖南市岳塘区荷塘乡滴水埠村高家组")
         self.assertEqual(res["match_count"], 5)
 
+    def test_collect_fields_by_rules_applies_rule_prompt(self):
+        text = "\n".join(
+            [
+                "深圳市乐派商显科技有限公司江分公司经营异常",
+                "负责人：蒋生辉",
+                "电话：18807373359",
+                "地址：湖南省益阳市沅江市琼湖办事处金橙家园4-5号风险扫描|1条自身风险",
+            ]
+        )
+        rule_prompt = "\n".join(
+            [
+                "字段别名:",
+                "- 姓名/法人: 负责人",
+                "截断关键词:",
+                "- 地址: 风险扫描",
+                "字段清洗:",
+                "- 公司名称: 经营异常",
+            ]
+        )
+        parsed = parse_rule_prompt(rule_prompt)
+        self.assertEqual(parsed["aliases"]["contact"], ["负责人"])
+        res = collect_fields_by_rules(
+            "公司名称\n姓名/法人\n电话\n邮箱\n地址",
+            text,
+            rule_prompt,
+        )
+        self.assertEqual(res["row"]["公司名称"], "深圳市乐派商显科技有限公司江分公司")
+        self.assertEqual(res["row"]["姓名/法人"], "蒋生辉")
+        self.assertEqual(res["row"]["地址"], "湖南省益阳市沅江市琼湖办事处金橙家园4-5号")
+
+    def test_refine_rule_prompt(self):
+        res = refine_rule_prompt(
+            self.base_url,
+            "",
+            "model-a",
+            "姓名\n电话\n地址",
+            "负责人当姓名，地址去掉风险扫描",
+            5,
+            0,
+        )
+        self.assertTrue(res["rules"])
+
     def test_save_record(self):
         with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
             paths = save_record(
@@ -175,9 +224,10 @@ class LlmFieldCollectorTests(unittest.TestCase):
             self.assertTrue(csv_path.exists())
             csv_text = csv_path.read_text(encoding="utf-8-sig")
             self.assertIn("姓名: 张三", txt_path.read_text(encoding="utf-8"))
-            self.assertIn("采集方式", csv_text)
-            self.assertIn("AI", csv_text)
             self.assertIn("姓名", csv_text)
+            self.assertNotIn("采集方式", csv_text)
+            self.assertNotIn("模型", csv_text)
+            self.assertNotIn("来源", csv_text)
             self.assertNotIn("ocr_text", csv_text)
 
     def test_resolve_output_dir_accepts_file_url(self):
@@ -212,8 +262,8 @@ class LlmFieldCollectorTests(unittest.TestCase):
             self.assertTrue(Path(paths["last_run"]).exists())
             self.assertEqual(Path(paths["csv"]).name, "records.csv")
             csv_text = Path(paths["csv"]).read_text(encoding="utf-8-sig")
-            self.assertIn("采集方式", csv_text)
             self.assertIn("公司名称", csv_text)
+            self.assertNotIn("采集方式", csv_text)
             self.assertNotIn("ocr_text", csv_text)
 
     def test_write_last_run(self):
@@ -237,9 +287,118 @@ class LlmFieldCollectorTests(unittest.TestCase):
             self.assertTrue(Path(paths["details"]).exists())
             csv_text = Path(paths["csv"]).read_text(encoding="utf-8-sig")
             self.assertIn("示例科技有限公司", csv_text)
-            self.assertIn("测试", csv_text)
+            self.assertNotIn("测试", csv_text)
             rows = list(csv.DictReader(csv_text.splitlines()))
             self.assertEqual(rows[0]["电话"], '="13800138000"')
+
+    def test_channel_switches_and_output_dirs(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            config = {
+                "collect.enableRules": True,
+                "collect.enableAI": True,
+                "collect.outputDir": temp_dir,
+                "collect.rulesOutputDir": "./field_collector_output/规则采集",
+                "collect.aiOutputDir": "./field_collector_output/AI采集",
+            }
+            self.assertEqual(get_enabled_collect_channels(config), [RULE_CHANNEL, AI_CHANNEL])
+            self.assertEqual(
+                get_channel_output_dir(config, RULE_CHANNEL),
+                str(Path(temp_dir) / "规则采集"),
+            )
+            self.assertEqual(
+                get_channel_output_dir(config, AI_CHANNEL),
+                str(Path(temp_dir) / "AI采集"),
+            )
+
+            config["collect.enableRules"] = False
+            self.assertEqual(get_enabled_collect_channels(config), [AI_CHANNEL])
+
+    def test_same_channel_dirs_are_split_into_subdirs(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            same_dir = str(Path(temp_dir) / "测试采集")
+            config = {
+                "collect.enableRules": True,
+                "collect.enableAI": True,
+                "collect.rulesOutputDir": same_dir,
+                "collect.aiOutputDir": same_dir,
+            }
+            self.assertEqual(
+                get_channel_output_dir(config, RULE_CHANNEL),
+                str(Path(same_dir) / "规则采集"),
+            )
+            self.assertEqual(
+                get_channel_output_dir(config, AI_CHANNEL),
+                str(Path(same_dir) / "AI采集"),
+            )
+
+    def test_parent_and_ai_subdir_are_split_into_rule_and_ai_subdirs(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            base_dir = Path(temp_dir) / "测试采集"
+            config = {
+                "collect.enableRules": True,
+                "collect.enableAI": True,
+                "collect.rulesOutputDir": str(base_dir),
+                "collect.aiOutputDir": str(base_dir / "AI采集"),
+            }
+            self.assertEqual(
+                get_channel_output_dir(config, RULE_CHANNEL),
+                str(base_dir / "规则采集"),
+            )
+            self.assertEqual(
+                get_channel_output_dir(config, AI_CHANNEL),
+                str(base_dir / "AI采集"),
+            )
+
+    def test_hidden_output_dir_channel_subdir_uses_parent_root(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            base_dir = Path(temp_dir) / "测试采集"
+            config = {
+                "collect.enableRules": True,
+                "collect.enableAI": True,
+                "collect.outputDir": str(base_dir / "AI采集"),
+                "collect.rulesOutputDir": "./field_collector_output/规则采集",
+                "collect.aiOutputDir": "./field_collector_output/AI采集",
+            }
+            self.assertEqual(
+                get_channel_output_dir(config, RULE_CHANNEL),
+                str(base_dir / "规则采集"),
+            )
+            self.assertEqual(
+                get_channel_output_dir(config, AI_CHANNEL),
+                str(base_dir / "AI采集"),
+            )
+
+    def test_migrate_legacy_output_into_rule_dir(self):
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            base_dir = Path(temp_dir) / "测试采集"
+            base_dir.mkdir()
+            (base_dir / "records.csv").write_text(
+                "公司名称,姓名/法人,电话,邮箱,地址\n旧公司,旧法人,=\"13800138000\",old@example.com,旧地址\n",
+                encoding="utf-8-sig",
+            )
+            (base_dir / "records.txt").write_text("旧规则文本\n", encoding="utf-8")
+            (base_dir / "details.jsonl").write_text('{"channel":"规则"}\n', encoding="utf-8")
+            (base_dir / "errors.txt").write_text("旧错误\n", encoding="utf-8")
+            (base_dir / "last_run.json").write_text('{"status":"legacy"}', encoding="utf-8")
+            config = {
+                "collect.enableRules": True,
+                "collect.enableAI": True,
+                "collect.outputDir": str(base_dir),
+                "collect.rulesOutputDir": "./field_collector_output/规则采集",
+                "collect.aiOutputDir": "./field_collector_output/AI采集",
+            }
+
+            migrated = migrate_legacy_output_into_rule_dir(config)
+            rule_dir = base_dir / "规则采集"
+            self.assertTrue(migrated)
+            self.assertFalse((base_dir / "records.csv").exists())
+            self.assertTrue((rule_dir / "records.csv").exists())
+            self.assertTrue((rule_dir / "records.txt").exists())
+            self.assertTrue((rule_dir / "details.jsonl").exists())
+            self.assertTrue((rule_dir / "errors.txt").exists())
+            self.assertTrue(list(rule_dir.glob("last_run_legacy_*.json")))
+            rows = list(csv.DictReader((rule_dir / "records.csv").read_text(encoding="utf-8-sig").splitlines()))
+            self.assertEqual(rows[0]["公司名称"], "旧公司")
 
     def test_ocr_text_cache(self):
         set_latest_ocr_text("公司名称：缓存测试有限公司", "screenshot-ocr", {"code": 100})
@@ -258,6 +417,8 @@ class LlmFieldCollectorTests(unittest.TestCase):
                         "[FieldCollector]",
                         "collect.fields=\\x516c\\x53f8\\x540d\\x79f0\\n\\x59d3\\x540d/\\x6cd5\\x4eba\\n\\x7535\\x8bdd\\n\\x90ae\\x7bb1\\n\\x5730\\x5740",
                         f"collect.outputDir={output_dir.as_posix()}",
+                        "collect.enableRules=true",
+                        "collect.enableAI=false",
                         "collect.saveMode=csv",
                         "collect.filePrefix=field_collect",
                         "collect.includeOcrText=true",
@@ -281,14 +442,57 @@ class LlmFieldCollectorTests(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
             self.assertTrue(result["ok"])
-            csv_path = output_dir / "records.csv"
+            csv_path = output_dir / "规则采集" / "records.csv"
             self.assertTrue(csv_path.exists())
             rows = list(csv.DictReader(csv_path.read_text(encoding="utf-8-sig").splitlines()))
-            self.assertEqual(rows[0]["采集方式"], "规则")
             self.assertEqual(rows[0]["公司名称"], "湖南今龙信息技术有限公司")
             self.assertEqual(rows[0]["姓名/法人"], "胡雄伟")
             self.assertEqual(rows[0]["电话"], '="15773226622"')
-            self.assertTrue((output_dir / "details.jsonl").exists())
+            self.assertNotIn("采集方式", rows[0])
+            self.assertTrue((output_dir / "规则采集" / "details.jsonl").exists())
+
+    def test_auto_collect_ocr_text_writes_rule_and_ai_dirs(self):
+        old_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir="F:\\CodexTemp") as temp_dir:
+            output_dir = Path(temp_dir) / "out"
+            settings = Path(temp_dir) / ".settings"
+            settings.write_text(
+                "\n".join(
+                    [
+                        "[FieldCollector]",
+                        "collect.fields=姓名\\n电话\\n地址",
+                        f"collect.outputDir={output_dir.as_posix()}",
+                        "collect.enableRules=true",
+                        "collect.enableAI=true",
+                        f"collect.rulesOutputDir={(output_dir / 'mix').as_posix()}",
+                        f"collect.aiOutputDir={(output_dir / 'mix').as_posix()}",
+                        "collect.saveMode=csv",
+                        f"llm.baseUrl={self.base_url}",
+                        "llm.model=model-a",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            os.chdir(temp_dir)
+            try:
+                result = auto_collect_ocr_text(
+                    "姓名：李四\n电话：13900000000\n地址：北京市海淀区",
+                    "screenshot-ocr",
+                )
+            finally:
+                os.chdir(old_cwd)
+
+            self.assertTrue(result["ok"])
+            rule_csv = output_dir / "mix" / "规则采集" / "records.csv"
+            ai_csv = output_dir / "mix" / "AI采集" / "records.csv"
+            self.assertTrue(rule_csv.exists())
+            self.assertTrue(ai_csv.exists())
+            rule_rows = list(csv.DictReader(rule_csv.read_text(encoding="utf-8-sig").splitlines()))
+            ai_rows = list(csv.DictReader(ai_csv.read_text(encoding="utf-8-sig").splitlines()))
+            self.assertEqual(rule_rows[0]["姓名"], "李四")
+            self.assertEqual(ai_rows[0]["姓名"], "张三")
+            self.assertNotIn("采集方式", rule_rows[0])
+            self.assertNotIn("采集方式", ai_rows[0])
 
 
 if __name__ == "__main__":
