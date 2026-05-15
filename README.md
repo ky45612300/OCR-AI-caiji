@@ -1,3 +1,9 @@
+﻿# OCR-AI-caiji
+
+OCR 之后可以根据规则采集制定数据。
+
+---
+
 <p align="left">
     <span>
         <b>中文</b>
@@ -407,3 +413,4 @@ Umi-OCR 项目主要由作者 [hiroi-sora](https://github.com/hiroi-sora) 用业
 - 兼容 MacOS / Ubuntu 等平台。
 
 </details>
+
